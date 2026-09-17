@@ -1,3 +1,8 @@
+20 December 2026: alxrxs
+	- Add val-permissive-nxdomain and val-permissive-nodata, scoped forms of
+	  val-permissive-mode that let a filtering forwarder's bogus negative
+	  answer reach the client without also admitting a bogus positive one.
+
 16 December 2026: Yorgos
 	- Fix #1581: tls-service-key not acessible outside of chroot, by
 	  updating the error message.
