@@ -3,7 +3,7 @@
 	  DNSSEC validation for NXDOMAIN and NODATA answers, so an upstream
 	  that answers them without valid signatures is not turned into
 	  SERVFAIL.  Intended for a resolver that forwards to a malware or
-	  site-blocking service.
+	  site-blocking DNS resolver, such as Quad9.
 
 16 December 2026: Yorgos
 	- Fix #1581: tls-service-key not acessible outside of chroot, by
