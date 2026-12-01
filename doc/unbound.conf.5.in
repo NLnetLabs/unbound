@@ -218,7 +218,7 @@ The verbosity can also be increased from the command line and during run
 time via remote control. See \fI\%unbound(8)\fP and
 \fI\%unbound\-control(8)\fP respectively.
 .sp
-Default: 1
+Default: \fB1\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -231,7 +231,7 @@ statistics interval, requestlist statistics are printed for every interval
 (but can be 0).
 This is because the median calculation requires data to be present.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -239,7 +239,7 @@ Default: 0 (disabled)
 If enabled, statistics are cumulative since starting Unbound, without
 clearing the statistics counters after logging the statistics.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -250,7 +250,7 @@ The counters are listed in
 \fI\%unbound\-control(8)\fP\&.
 Keeping track of more statistics takes time.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -262,21 +262,21 @@ These are query types, query classes, query opcodes, answer rcodes
 (except NOERROR, FORMERR, SERVFAIL, NXDOMAIN, NOTIMPL, REFUSED)
 and PRZ actions.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B num\-threads: \fI<number>\fP 
 The number of threads to create to serve clients. Use 1 for no threading.
 .sp
-Default: 1
+Default: \fB1\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B port: \fI<port number>\fP 
 The port number on which the server responds to queries.
 .sp
-Default: 53
+Default: \fB53\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -314,7 +314,7 @@ this option services all interfaces whilst with
 This feature is experimental, and needs support in your OS for particular
 socket options.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -329,7 +329,7 @@ and listen on the normal port number, by including it in the list, and
 also HTTPS or DNS\-over\-TLS port numbers by putting them in the list as
 well.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -387,7 +387,7 @@ Should be higher (preferably double) than the value of
 account for cases where the request list is full and avoid file descriptor
 starvation.
 .sp
-Default: 4096 (libevent) / 960 (minievent) / 48 (windows)
+Default: \fB4096\fP (libevent) / \fB960\fP (minievent) / \fB48\fP (windows)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -427,7 +427,7 @@ If set to 0, or if \fI\%do\-tcp: no\fP is set, no TCP
 queries to authoritative servers are done.
 For larger installations increasing this value is a good idea.
 .sp
-Default: 10
+Default: \fB10\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -437,7 +437,7 @@ If set to 0, or if \fI\%do\-tcp: no\fP is set, no TCP
 queries from clients are accepted.
 For larger installations increasing this value is a good idea.
 .sp
-Default: 10
+Default: \fB10\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -453,7 +453,7 @@ seen as extreme, since the amount of TCP fallback generated is excessive
 (probably also for this resolver, consider tuning
 \fI\%outgoing\-num\-tcp\fP).
 .sp
-Default: 1232 (\fI\%DNS Flag Day 2020 recommendation\fP)
+Default: \fB1232\fP (\fI\%DNS Flag Day 2020 recommendation\fP)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -463,7 +463,7 @@ Maximum UDP response size (not applied to TCP response).
 client, always.
 Suggested values are 512 to 4096.
 .sp
-Default: 1232 (same as \fI\%edns\-buffer\-size\fP)
+Default: \fB1232\fP (same as \fI\%edns\-buffer\-size\fP)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -478,7 +478,7 @@ This manages the total memory usage of the server (under heavy use), the
 number of requests that can be queued up per connection is also limited,
 with further requests waiting in TCP buffers.
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -490,7 +490,7 @@ No message larger than this can be sent or received.
 Can be reduced to use less memory, but some requests for DNS data, such as
 for huge resource records, will result in a SERVFAIL reply to the client.
 .sp
-Default: 65552
+Default: \fB65552\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -499,7 +499,7 @@ Number of bytes size of the message cache.
 A plain number is in bytes, append \(aqk\(aq, \(aqm\(aq or \(aqg\(aq for kilobytes, megabytes
 or gigabytes (1024*1024 bytes in a megabyte).
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -524,7 +524,7 @@ This forces the client to resend after a timeout; allowing the server time
 to work on the existing queries.
 Default depends on compile options.
 .sp
-Default: 2048 (libevent) / 512 (minievent) / 24 (windows)
+Default: \fB2048\fP (libevent) / \fB512\fP (minievent) / \fB24\fP (windows)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -565,7 +565,7 @@ The qps for short queries can be about:
 .sp
 about (2048/2)*5 = 5120 qps by default.
 .sp
-Default: 200
+Default: \fB200\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -577,7 +577,7 @@ close\-port counters, with eg. 1500 msec.
 When timeouts happen you need extra sockets, it checks the ID and remote IP
 of packets, and unwanted packets are added to the unwanted packet counter.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -585,7 +585,7 @@ Default: 0 (disabled)
 Perform \fIconnect(2)\fP for UDP sockets that mitigates ICMP side channel
 leakage.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -594,7 +594,7 @@ The wait time in msec for waiting for an unknown server to reply.
 Increase this if you are behind a slow satellite link, to eg. 1128.
 That would then avoid re\-querying every initial query because it times out.
 .sp
-Default: 376
+Default: \fB376\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -611,7 +611,7 @@ if that is enabled.
 A value of \fB1900\fP msec is suggested.
 The value \fB0\fP disables it.
 .sp
-Default: 1900
+Default: \fB1900\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -622,7 +622,7 @@ It stops very large amounts of queries waiting to be returned to one
 destination.
 The value \fB0\fP disables all wait limits.
 .sp
-Default: 1000
+Default: \fB1000\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -635,7 +635,7 @@ to override a configured
 for cookie validated queries.
 The value \fB0\fP disables wait limits for cookie validated queries.
 .sp
-Default: 10000
+Default: \fB10000\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -685,7 +685,7 @@ On OpenBSD change header and recompile kernel.
 .sp
 On Solaris \fBndd \-set /dev/udp udp_max_buf 8388608\fP\&.
 .sp
-Default: 0 (use system value)
+Default: \fB0\fP (use system value)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -718,7 +718,7 @@ bypass the limit, or the admin can use \fBsysctl net.core.wmem_max\fP\&.
 On BSD, Solaris changes are similar to
 \fI\%so\-rcvbuf\fP\&.
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -739,7 +739,7 @@ without the option.
 At extreme load it could be better to turn it off to distribute the queries
 evenly, reported for Linux systems (4.4.x).
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -760,7 +760,7 @@ systems.
 The option uses IP_BINDANY on FreeBSD systems and SO_BINDANY on OpenBSD
 systems.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -774,7 +774,7 @@ Exists only on Linux, where the similar
 \fI\%ip\-transparent\fP option is also
 available.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -791,7 +791,7 @@ Number of bytes size of the RRset cache.
 A plain number is in bytes, append \(aqk\(aq, \(aqm\(aq or \(aqg\(aq for kilobytes, megabytes
 or gigabytes (1024*1024 bytes in a megabyte).
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -814,7 +814,7 @@ Can be set lower to force the resolver to query for data often, and not
 trust (very large) TTL values.
 Downstream clients also see the lower TTL.
 .sp
-Default: 86400 (1 day)
+Default: \fB86400\fP (1 day)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -822,11 +822,11 @@ Default: 86400 (1 day)
 Time to live minimum for RRsets and messages in the cache.
 If the minimum kicks in, the data is cached for longer than the domain
 owner intended, and thus less queries are made to look up the data.
-Zero makes sure the data in the cache is as the domain owner intended,
+\fB0\fP makes sure the data in the cache is as the domain owner intended,
 higher values, especially more than an hour or so, can lead to trouble as
 the data in the cache does not match up with the actual data any more.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -835,7 +835,7 @@ Time to live maximum for negative responses, these have a SOA in the
 authority section that is limited in time.
 This applies to NXDOMAIN and NODATA answers.
 .sp
-Default: 3600
+Default: \fB3600\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -848,7 +848,7 @@ is configured, it will take effect instead.
 In that case you can set this to \fB1\fP to honor the upstream TTL.
 This applies to NXDOMAIN and NODATA answers.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -857,7 +857,7 @@ Time to live for entries in the host cache.
 The host cache contains roundtrip timing, lameness and EDNS support
 information.
 .sp
-Default: 900
+Default: \fB900\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -876,7 +876,7 @@ Default: (unconfigured)
 .B infra\-cache\-numhosts: \fI<number>\fP 
 Number of hosts for which information is cached.
 .sp
-Default: 10000
+Default: \fB10000\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -886,7 +886,7 @@ cache.
 Increase this value if using forwarders needing more time to do recursive
 name resolution.
 .sp
-Default: 50
+Default: \fB50\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -894,7 +894,7 @@ Default: 50
 Upper limit for dynamic retransmit timeout calculation in infrastructure
 cache.
 .sp
-Default: 120000 (2 minutes)
+Default: \fB120000\fP (2 minutes)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -906,7 +906,7 @@ time period, are marked as down and it may take
 \fI\%infra\-host\-ttl\fP time to get probed
 again.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -921,7 +921,7 @@ Enclose the list between quotes (\fB\(dq\(dq\fP) and put spaces between tags.
 .B do\-ip4: \fI<yes or no>\fP 
 Enable or disable whether IPv4 queries are answered or issued.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -933,7 +933,7 @@ With this option you can disable the IPv6 transport for sending DNS
 traffic, it does not impact the contents of the DNS traffic, which may have
 IPv4 (A) and IPv6 (AAAA) addresses in it.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -944,7 +944,7 @@ Useful if the IPv6 netblock the server has, the entire /64 of that is not
 owned by one operator and the reputation of the netblock /64 is an issue,
 using IPv4 then uses the IPv4 filters that the upstream servers have.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -952,21 +952,21 @@ Default: no
 If enabled, prefer IPv6 transport for sending DNS queries to internet
 nameservers.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B do\-udp: \fI<yes or no>\fP 
 Enable or disable whether UDP queries are answered or issued.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B do\-tcp: \fI<yes or no>\fP 
 Enable or disable whether TCP queries are answered or issued.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1009,7 +1009,7 @@ if
 \fI\%edns\-tcp\-keepalive\fP
 is enabled.
 .sp
-Default: 30000 (30 seconds)
+Default: \fB30000\fP (30 seconds)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1017,7 +1017,7 @@ Default: 30000 (30 seconds)
 The period Unbound will keep TCP persistent connections open to authority
 servers.
 .sp
-Default: 60000 (60 seconds)
+Default: \fB60000\fP (60 seconds)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1025,21 +1025,21 @@ Default: 60000 (60 seconds)
 The maximum number of queries that can be sent on a persistent TCP
 connection.
 .sp
-Default: 200
+Default: \fB200\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B tcp\-auth\-query\-timeout: \fI<number>\fP 
 Timeout in milliseconds for TCP queries to auth servers.
 .sp
-Default: 3000 (3 seconds)
+Default: \fB3000\fP (3 seconds)
 .UNINDENT
 .INDENT 0.0
 .TP
 .B edns\-tcp\-keepalive: \fI<yes or no>\fP 
 Enable or disable EDNS TCP Keepalive.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1054,7 +1054,7 @@ If the client supports the EDNS TCP Keepalive option, Unbound sends the
 timeout value to the client to encourage it to close the connection before
 the server times out.
 .sp
-Default: 120000 (2 minutes)
+Default: \fB120000\fP (2 minutes)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1068,7 +1068,7 @@ a while, i.e. Unbound is not running, and then is enabled again.
 It uses timestamp socket options.
 The socket option is available on the Linux and FreeBSD platforms.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1081,7 +1081,7 @@ stub zones using
 \fI\%stub\-tcp\-upstream\fP
 respectively.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1090,7 +1090,7 @@ Enable UDP upstream even if \fI\%do\-udp: no\fP is set.
 Useful for TLS service providers, that want no UDP downstream but use UDP
 to fetch data upstream.
 .sp
-Default: no (no changes)
+Default: \fBno\fP (no changes)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1120,7 +1120,7 @@ and
 \fI\%stub\-tls\-upstream\fP
 options are ignored, as if they had been set to yes.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1159,7 +1159,7 @@ DNS\-over\-HTTPS.
 .UNINDENT
 .UNINDENT
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1171,7 +1171,7 @@ Alternate syntax for \fI\%tls\-service\-key\fP\&.
 .B tls\-service\-pem: \fI<file>\fP 
 The public key certificate pem file for the tls service.
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1185,7 +1185,7 @@ The port number on which to provide TCP TLS service.
 Only interfaces configured with that port number as @number get the TLS
 service.
 .sp
-Default: 853
+Default: \fB853\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1204,7 +1204,7 @@ For example \fI\%auth\-zone urls\fP, and also
 DNS\-over\-TLS connections.
 It is read at start up before permission drop and chroot.
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1222,7 +1222,7 @@ Use the \fI\%tls\-cert\-bundle\fP option on
 other systems.
 On other systems, this option enables the system certificates.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1271,7 +1271,7 @@ second key, that is the name used to identify the key.
 Then there is 32 bytes random data for an AES key and then 32 bytes random
 data for the HMAC key.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1279,7 +1279,7 @@ Default: \(dq\(dq
 Set the list of ciphers to allow when serving TLS.
 Use \fB\(dq\(dq\fP for default ciphers.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1288,7 +1288,7 @@ Set the list of ciphersuites to allow when serving TLS.
 This is for newer TLS 1.3 connections.
 Use \fB\(dq\(dq\fP for default ciphersuites.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1302,7 +1302,7 @@ Changing the value requires a restart.
 .UNINDENT
 .UNINDENT
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1318,7 +1318,7 @@ Changing the value requires a restart.
 .UNINDENT
 .UNINDENT
 .sp
-Default: \(dqTLSv1.2 TLSv1.3\(dq
+Default: \fB\(dqTLSv1.2 TLSv1.3\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1327,7 +1327,7 @@ If enabled, TLS serviced queries that contained an EDNS Padding option will
 cause responses padded to the closest multiple of the size specified in
 \fI\%pad\-responses\-block\-size\fP\&.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1335,7 +1335,7 @@ Default: yes
 The block size with which to pad responses serviced over TLS.
 Only responses to padded queries will be padded.
 .sp
-Default: 468
+Default: \fB468\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1344,14 +1344,14 @@ If enabled, all queries sent over TLS upstreams will be padded to the
 closest multiple of the size specified in
 \fI\%pad\-queries\-block\-size\fP\&.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B pad\-queries\-block\-size: \fI<number>\fP 
 The block size with which to pad queries sent over TLS upstreams.
 .sp
-Default: 128
+Default: \fB128\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1360,14 +1360,14 @@ The port number on which to provide DNS\-over\-HTTPS service.
 Only interfaces configured with that port number as @number get the HTTPS
 service.
 .sp
-Default: 443
+Default: \fB443\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B http\-endpoint: \fI<endpoint string>\fP 
 The HTTP endpoint to provide DNS\-over\-HTTPS service on.
 .sp
-Default: /dns\-query
+Default: \fB/dns\-query\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1375,7 +1375,7 @@ Default: /dns\-query
 Number used in the SETTINGS_MAX_CONCURRENT_STREAMS parameter in the HTTP/2
 SETTINGS frame for DNS\-over\-HTTPS connections.
 .sp
-Default: 100
+Default: \fB100\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1387,7 +1387,7 @@ An RST_STREAM frame will be send to streams exceeding this limit.
 A plain number is in bytes, append \(aqk\(aq, \(aqm\(aq or \(aqg\(aq for kilobytes, megabytes
 or gigabytes (1024*1024 bytes in a megabyte).
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1399,7 +1399,7 @@ An RST_STREAM frame will be send to streams exceeding this limit.
 A plain number is in bytes, append \(aqk\(aq, \(aqm\(aq or \(aqg\(aq for kilobytes, megabytes
 or gigabytes (1024*1024 bytes in a megabyte).
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1408,7 +1408,7 @@ Set TCP_NODELAY socket option on sockets used to provide DNS\-over\-HTTPS
 service.
 Ignored if the option is not available.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1416,7 +1416,7 @@ Default: yes
 Disable use of TLS for the downstream DNS\-over\-HTTP connections.
 Useful for local back end servers.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1467,7 +1467,7 @@ If it is set to 0, the server does not init QUIC code, and QUIC is
 disabled.
 This is similar to if QUIC is not in use, but then explicitly.
 .sp
-Default: 853
+Default: \fB853\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1478,14 +1478,14 @@ or gigabytes (1024*1024 bytes in a megabyte).
 New connections receive connection refused when the limit is exceeded.
 New streams are reset when the limit is exceeded.
 .sp
-Default: 8m
+Default: \fB8m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B use\-systemd: \fI<yes or no>\fP 
 Enable or disable systemd socket activation.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1494,7 +1494,7 @@ Enable or disable whether the Unbound server forks into the background as a
 daemon.
 Set the value to no when Unbound runs as systemd service.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1788,7 +1788,7 @@ from inside the chroot.
 If given, a \fIchroot(2)\fP is done to the given directory.
 If you give \fB\(dq\(dq\fP no \fIchroot(2)\fP is performed.
 .sp
-Default: @UNBOUND_CHROOT_DIR@
+Default: \fB@UNBOUND_CHROOT_DIR@\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1801,7 +1801,7 @@ will still retain the opened ports.
 If you change the port number in the config file, and that new port number
 requires privileges, then a reload will fail; a restart is needed.
 .sp
-Default: @UNBOUND_USERNAME@
+Default: \fB@UNBOUND_USERNAME@\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1814,7 +1814,7 @@ If you give a \fI\%server: directory:
 \fI\%include\fP file statements then those includes
 can be relative to the working directory.
 .sp
-Default: @UNBOUND_RUN_DIR@
+Default: \fB@UNBOUND_RUN_DIR@\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1838,7 +1838,7 @@ option is internally set to \fBno\fP\&.
 The logfile is reopened (for append) when the config file is reread, on
 SIGHUP.
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1848,7 +1848,7 @@ The log facility LOG_DAEMON is used, with identity \(dqunbound\(dq.
 The logfile setting is overridden when
 \fI\%use\-syslog: yes\fP is set.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1859,7 +1859,7 @@ Enter a string to override it with that, which is useful on systems that
 run more than one instance of Unbound, with different configurations, so
 that the logs can be easily distinguished against.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1868,7 +1868,7 @@ Sets logfile lines to use a timestamp in UTC ASCII.
 No effect if using syslog, in that case syslog formats the timestamp
 printed into the log files.
 .sp
-Default: no (prints the seconds since 1970 in brackets)
+Default: \fBno\fP (prints the seconds since 1970 in brackets)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1877,7 +1877,7 @@ Log time in ISO8601 format, if
 \fI\%log\-time\-ascii: yes\fP
 is also set.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1888,7 +1888,7 @@ Note that it takes time to print these lines which makes the server
 (significantly) slower.
 Odd (nonprintable) characters in names are printed as \fB\(aq?\(aq\fP\&.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1900,7 +1900,7 @@ Note that it takes time to print these lines which makes the server
 (significantly) slower.
 Odd (nonprintable) characters in names are printed as \fB\(aq?\(aq\fP\&.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1910,7 +1910,7 @@ Prints the word \(aqquery\(aq and \(aqreply\(aq with
 \fI\%log\-replies\fP\&.
 This makes filtering logs easier.
 .sp
-Default: no (backwards compatible)
+Default: \fBno\fP (backwards compatible)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1920,7 +1920,7 @@ Prints the destination address, port and type in the
 This disambiguates what type of traffic, eg. UDP or TCP, and to what local
 port the traffic was sent to.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1930,7 +1930,7 @@ These lines are like the \fI\%local\-zone type
 inform\fP print outs, but they are also
 printed for the other types of local zones.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1939,7 +1939,7 @@ Print log lines that say why queries return SERVFAIL to clients.
 This is separate from the verbosity debug logs, much smaller, and printed
 at the error level, not the info level of debug info from verbosity.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1949,7 +1949,7 @@ Logs the system\-wide Linux thread ID instead of Unbound\(aqs internal thread
 counter.
 Can be useful when debugging with system tools.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1982,7 +1982,7 @@ kill \-TERM \(gacat @UNBOUND_PIDFILE@\(ga
 .sp
 gracefully terminates.
 .sp
-Default: @UNBOUND_PIDFILE@
+Default: \fB@UNBOUND_PIDFILE@\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -1994,14 +1994,14 @@ addresses only.
 The default may become outdated, when servers change, and then it is
 possible to use a root hints file with specific servers.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B hide\-identity: \fI<yes or no>\fP 
 If enabled \(aqid.server\(aq and \(aqhostname.bind\(aq queries are REFUSED.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2009,14 +2009,14 @@ Default: no
 Set the identity to report.
 If set to \fB\(dq\(dq\fP, then the hostname of the server is returned.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B hide\-version: \fI<yes or no>\fP 
 If enabled \(aqversion.server\(aq and \(aqversion.bind\(aq queries are REFUSED.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2024,7 +2024,7 @@ Default: no
 Set the version to report.
 If set to \fB\(dq\(dq\fP, then the package version is returned.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2035,7 +2035,7 @@ lacking this header.
 If needed, it is better to explicitly set the
 \fI\%http\-user\-agent\fP below.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2043,7 +2043,7 @@ Default: no
 Set the HTTP User\-Agent header for outgoing HTTP requests.
 If set to \fB\(dq\(dq\fP, then the package name and version are used.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2060,7 +2060,7 @@ Default: (disabled)
 .B hide\-trustanchor: \fI<yes or no>\fP 
 If enabled \(aqtrustanchor.unbound\(aq queries are REFUSED.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2081,7 +2081,7 @@ Setting all zeroes, \(dq0 0 0 0 0\(dq gives behaviour closer to that of BIND 9,
 while setting \(dq\-1 \-1 \-1 \-1 \-1\(dq gives behaviour rumoured to be closer to
 that of BIND 8.
 .sp
-Default:  \(dq3 2 1 0 0\(dq
+Default:  \fB\(dq3 2 1 0 0\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2089,7 +2089,7 @@ Default:  \(dq3 2 1 0 0\(dq
 Very small EDNS buffer sizes from queries are ignored and are instead
 set to the normal UDP packet size (512 bytes).
 .sp
-Default: yes (per \fI\%RFC 6891\fP)
+Default: \fByes\fP (per \fI\%RFC 6891\fP)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2099,14 +2099,14 @@ The cutoff value is chosen to be the normal UDP packet size (512 bytes).
 Default is no, since it is legal protocol wise to send these, and could be
 necessary for operation if TSIG or EDNS payload is very large.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B harden\-glue: \fI<yes or no>\fP 
 Will trust glue only if it is within the servers authority.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2115,7 +2115,7 @@ Will trust only in\-zone glue.
 Will try to resolve all out of zone (\fIunverified\fP) glue.
 Will fallback to the original glue if unable to resolve.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2131,7 +2131,7 @@ from signed to unsigned to badly signed often.
 If turned off you run the risk of a downgrade attack that disables security
 for a zone.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2154,7 +2154,7 @@ insufficient.
 .UNINDENT
 .UNINDENT
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2173,7 +2173,7 @@ If you enable it consider adding more numbers after the
 \fI\%target\-fetch\-policy\fP to increase
 the max depth that is checked to.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2203,7 +2203,7 @@ send all the advertised signatures.
 .UNINDENT
 .UNINDENT
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2215,7 +2215,7 @@ client together with the answer.
 If yes, it could hamper future protocol developments that want to add
 records.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2227,7 +2227,7 @@ It can only really be disabled safely on localhost net or encrypted
 connectivity.
 Default is on to protect the cache integrity.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2237,7 +2237,7 @@ This perturbs the lowercase and uppercase of query names sent to authority
 servers and checks if the reply still has the correct casing.
 This feature is an experimental implementation of draft dns\-0x20.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2263,7 +2263,7 @@ Best effort approach; full QNAME and original QTYPE will be sent when
 upstream replies with a RCODE other than NOERROR, except when receiving
 NXDOMAIN from a DNSSEC signed zone.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2275,7 +2275,7 @@ Only use if you know what you are doing.
 This option only has effect when
 \fI\%qname\-minimisation\fP is enabled.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2285,7 +2285,7 @@ denials, using information from previous NXDOMAINs answers.
 It helps to reduce the query rate towards targets that get a very high
 nonexistent name lookup rate.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2349,7 +2349,7 @@ makes an unwanted reply that unnecessarily ticks up.
 The \fI\%do\-not\-query\-localhost\fP
 option includes them, the zero subnets, when it is enabled.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2372,7 +2372,7 @@ Additionally, the zero subnets \fB0.0.0.0/8\fP (also \fB::ffff:0:0/96\fP) and
 localhost as well.
 If no, then localhost can be used to send queries to.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2382,7 +2382,7 @@ percent of their TTL value trigger a prefetch to keep the cache up to date.
 Turning it on gives about 10 percent more traffic and load on the machine,
 but popular items do not expire from the cache.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2393,7 +2393,7 @@ This lowers the latency of requests.
 It does use a little more CPU.
 Also if the cache is set to 0, it is no use.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2405,7 +2405,7 @@ are none.
 The option stops the DNSSEC validation from processing, possibly lengthy,
 ANY responses, when the option is enabled.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2413,7 +2413,7 @@ Default: no
 If yes, Unbound rotates RRSet order in response (the random number is taken
 from the query ID, for speed and thread safety).
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2429,7 +2429,7 @@ However these sections are hardly used by clients.
 Enabling prefetch can benefit clients that need the additional content
 by trying to keep that content fresh in the cache.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2440,7 +2440,7 @@ expected, and retries another authority if RRSIGs are unexpectedly missing.
 The validator will insist in RRSIGs for DNSSEC signed domains regardless of
 this setting, if a trust anchor is loaded.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2497,7 +2497,7 @@ The \fBipsecmod\fP module has to be listed at the beginning of the line.
 .sp
 The \fBcachedb\fP module is best to be placed after the \fBvalidator\fP module.
 .sp
-Default: \(dqvalidator iterator\(dq
+Default: \fB\(dqvalidator iterator\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2506,7 +2506,7 @@ File with trusted keys for validation.
 Both DS and DNSKEY entries can appear in the file.
 The format of the file is the standard DNS Zone file format.
 .sp
-Default: \(dq\(dq (no trust anchor file)
+Default: \fB\(dq\(dq\fP (no trust anchor file)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2524,7 +2524,7 @@ a temporary file, which is necessary to deal with filesystem full events),
 it must also be inside the \fI\%chroot\fP (if that is
 used).
 .sp
-Default: \(dq\(dq (no auto trust anchor file)
+Default: \fB\(dq\(dq\fP (no auto trust anchor file)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2555,21 +2555,21 @@ expanded on start and on reload.
 A wildcard that matches no files is not an error: the entry loads no
 trust anchors, and the condition is logged at operational verbosity.
 .sp
-Default: \(dq\(dq (no trusted keys file)
+Default: \fB\(dq\(dq\fP (no trusted keys file)
 .UNINDENT
 .INDENT 0.0
 .TP
 .B trust\-anchor\-signaling: \fI<yes or no>\fP 
 Send \fI\%RFC 8145\fP key tag query after trust anchor priming.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B root\-key\-sentinel: \fI<yes or no>\fP 
 Root key trust anchor sentinel.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2608,7 +2608,7 @@ expiration.
 The value \-1 ignores the date altogether, useful for some special
 applications.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2619,7 +2619,7 @@ capped by this setting.
 Default is 3600 (1 hour) which allows for daylight savings differences.
 Lower this value for more strict checking of short lived signatures.
 .sp
-Default: 3600 (1 hour)
+Default: \fB3600\fP (1 hour)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2633,7 +2633,7 @@ Setting both min and max very low disables the clock skew allowances.
 Setting both min and max very high makes the validator check the signature
 timestamps less strictly.
 .sp
-Default: 86400 (24 hours)
+Default: \fB86400\fP (24 hours)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2641,7 +2641,7 @@ Default: 86400 (24 hours)
 The maximum number the validator should restart validation with another
 authority in case of failed validation.
 .sp
-Default: 5
+Default: \fB5\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2652,7 +2652,7 @@ checks.
 The TTL from that data cannot be trusted, and this value is used instead.
 The time interval prevents repeated revalidation of bogus data.
 .sp
-Default: 60
+Default: \fB60\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2664,7 +2664,7 @@ affected.
 Use this setting to protect the users that rely on this validator for
 authentication from potentially bad data in the additional section.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2680,7 +2680,7 @@ failing for these queries.
 At 2, not only the query that failed is printed but also the reason why
 Unbound thought it was wrong and which server sent the faulty data.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2693,7 +2693,7 @@ The client receives the bogus data.
 For messages that are found to be secure the AD bit is set in replies.
 Also logging is performed as for full validation.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2705,7 +2705,7 @@ This is useful if legacy (w2008) servers that set the CD flag but cannot
 validate DNSSEC themselves are the clients, and then Unbound provides them
 with DNSSEC protection.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2722,7 +2722,7 @@ validation (i.e., the validator module is enabled; default) this option is
 implicitly turned off with a warning as to not break DNSSEC validation in
 Unbound.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2735,7 +2735,7 @@ errored out or is taking more than
 \fI\%serve\-expired\-client\-timeout\fP
 to resolve.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2747,7 +2747,7 @@ This option only applies when
 A suggested value per RFC 8767 is between 86400 (1 day) and 259200 (3 days).
 The default is 86400.
 .sp
-Default: 86400
+Default: \fB86400\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2758,7 +2758,7 @@ failed attempt to retrieve the record from upstream.
 This makes sure that the expired records will be served as long as there
 are queries for it.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2774,7 +2774,7 @@ this value for expired replies.
 Records with lower original TTL than this value will use their original TTL
 for expired replies.
 .sp
-Default: 30
+Default: \fB30\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2787,7 +2787,7 @@ Setting this to \fB0\fP will disable this behavior and instead serve the
 expired record immediately from the cache before attempting to refresh it
 via resolution.
 .sp
-Default: 1800
+Default: \fB1800\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2818,7 +2818,7 @@ and \fI\%cache\-max\-ttl\fP are ignored.
 .UNINDENT
 .UNINDENT
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2840,7 +2840,7 @@ operation.
 .UNINDENT
 .UNINDENT
 .sp
-Default: \(dq1024 150 2048 150 4096 150\(dq
+Default: \fB\(dq1024 150 2048 150 4096 150\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2850,7 +2850,7 @@ cause the zone to be blocked and only return servfail.
 Useful for testing out if it works, or if the operator only wants to be
 notified of a problem without disrupting service.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2860,7 +2860,7 @@ Instruct the
 mechanism for \fI\%RFC 5011\fP autotrust updates to add new trust anchors only
 after they have been visible for this time.
 .sp
-Default: 2592000 (30 days as per the RFC)
+Default: \fB2592000\fP (30 days as per the RFC)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2870,7 +2870,7 @@ Instruct the
 mechanism for \fI\%RFC 5011\fP autotrust updates to remove revoked trust anchors
 after they have been kept in the revoked list for this long.
 .sp
-Default: 2592000 (30 days as per the RFC)
+Default: \fB2592000\fP (30 days as per the RFC)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2884,7 +2884,7 @@ anchor revocation, so this makes the auto probe mechanism work with zones
 that perform regular (non\-5011) rollovers.
 The value 0 does not remove missing anchors, as per the RFC.
 .sp
-Default: 31622400 (366 days)
+Default: \fB31622400\fP (366 days)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2892,7 +2892,7 @@ Default: 31622400 (366 days)
 Debug option that allows the autotrust 5011 rollover timers to assume very
 small values.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2901,7 +2901,7 @@ Number of bytes size of the key cache.
 A plain number is in bytes, append \(aqk\(aq, \(aqm\(aq or \(aqg\(aq for kilobytes, megabytes
 or gigabytes (1024*1024 bytes in a megabyte).
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2922,7 +2922,7 @@ Number of bytes size of the aggressive negative cache.
 A plain number is in bytes, append \(aqk\(aq, \(aqm\(aq or \(aqg\(aq for kilobytes, megabytes
 or gigabytes (1024*1024 bytes in a megabyte).
 .sp
-Default: 1m
+Default: \fB1m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2939,7 +2939,7 @@ resolver for a group of machines, where such lookups should be filtered
 (RFC compliance), this also stops potential data leakage about the local
 network to the upstream DNS servers.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2949,7 +2949,7 @@ validated.
 This is usually required whenever
 \fI\%unblock\-lan\-zones\fP is used.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3675,7 +3675,7 @@ Configured forwarders are excluded from ratelimiting.
 .UNINDENT
 .UNINDENT
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3686,7 +3686,7 @@ In bytes or use m(mega), k(kilo), g(giga).
 The ratelimit structure is small, so this data structure likely does not
 need to be large.
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3712,7 +3712,7 @@ This can make ordinary queries complete (if repeatedly queried for), and
 enter the cache, whilst also mitigating the traffic flow by the factor
 given.
 .sp
-Default: 10
+Default: \fB10\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3727,7 +3727,7 @@ decreases below the configured ratelimit for a 2 second rate window.
 Useful to set \fI\%ratelimit\fP to a suspicious
 rate to aggressively limit unusually high traffic.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3769,7 +3769,7 @@ If a ratelimit for such clients is still needed,
 \fI\%ip\-ratelimit\-cookie\fP
 can be used instead.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3789,7 +3789,7 @@ Cookies.
 If used, the value is suggested to be higher than
 \fI\%ip\-ratelimit\fP e.g., tenfold.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3800,7 +3800,7 @@ In bytes or use m(mega), k(kilo), g(giga).
 The IP ratelimit structure is small, so this data structure likely does not
 need to be large.
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3826,7 +3826,7 @@ This can make ordinary queries complete (if repeatedly queried for), and
 enter the cache, whilst also mitigating the traffic flow by the factor
 given.
 .sp
-Default: 10
+Default: \fB10\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3841,7 +3841,7 @@ decreases below the configured ratelimit for a 2 second rate window.
 Useful to set \fI\%ip\-ratelimit\fP to a
 suspicious rate to aggressively limit unusually high traffic.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3852,7 +3852,7 @@ No response (timeout) contributes to the retry counter.
 If a forward/stub zone is used, this is the number of retries per
 nameserver in the zone.
 .sp
-Default: 5
+Default: \fB5\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3862,7 +3862,7 @@ resolving a name, making sure large NS sets do not loop.
 Results in SERVFAIL when reached.
 It resets on query restarts (e.g., CNAME) and referrals.
 .sp
-Default: 32
+Default: \fB32\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3877,7 +3877,7 @@ reset.
 Changing this value needs caution as it can allow long CNAME chains to be
 accepted, where Unbound needs to verify (resolve) each link individually.
 .sp
-Default: 11
+Default: \fB11\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3886,7 +3886,7 @@ Limit on the number of NS records allowed in an rrset of type NS, from the
 iterator scrubber.
 This protects the internals of the resolver from overly large NS sets.
 .sp
-Default: 20
+Default: \fB20\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3897,7 +3897,7 @@ This protects the internals of the resolver from overly long indirection
 chains.
 Clips off the remainder of the reply packet at that point.
 .sp
-Default: 11
+Default: \fB11\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3907,7 +3907,7 @@ scrubber.
 This protects against an overly large number of RRSIGs.
 Clips off the remainder of the RRSIG list at that point.
 .sp
-Default: 8
+Default: \fB8\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3917,7 +3917,7 @@ its subqueries from recursion.
 It is not reset during the resolution.
 When it is exceeded the query is failed and the lookup process stops.
 .sp
-Default: 200
+Default: \fB200\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3926,7 +3926,7 @@ Should the iterator scrubber remove promiscuous NS from positive answers.
 This protects against poisonous contents, that could affect names in the
 same zone as a spoofed packet.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3937,7 +3937,7 @@ like for a deep delegation chain.
 This counts attempts to validate RRSIGs.
 When it is exceeded, the query fails.
 .sp
-Default: 32
+Default: \fB32\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3948,7 +3948,7 @@ like for a deep delegation chain.
 This counts DS hash attempts to match DNSKEYs.
 When it is exceeded, the query fails.
 .sp
-Default: 32
+Default: \fB32\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3957,7 +3957,7 @@ Limit on the number of glue RRs from upstream responses.
 This protects against too large numbers of additional section records.
 When it is exceeded, the remainder is removed from the message.
 .sp
-Default: 100
+Default: \fB100\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3968,7 +3968,7 @@ items to examine.
 That stops it from looping over them to find new glue, cache lookups,
 and sending queries there.
 .sp
-Default: 100
+Default: \fB100\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3979,7 +3979,7 @@ of nameserver names to examine.
 That stops it from looping over that list to find names in cache,
 and making queries there.
 .sp
-Default: 20
+Default: \fB20\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -3996,7 +3996,7 @@ moment to perform server exploration.
 The \fI\%fast\-server\-num\fP option can be
 used to specify the size of the fastest servers set.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4006,7 +4006,7 @@ Only use the fastest specified number of servers with the
 \fI\%fast\-server\-permil\fP option, that
 turns this on or off.
 .sp
-Default: 3
+Default: \fB3\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4014,7 +4014,7 @@ Default: 3
 If enabled, Unbound will answer to requests containing DNS Cookies as
 specified in RFC 7873 and RFC 9018.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4052,7 +4052,7 @@ The content of this file must be manipulated with the
 commands to the \fI\%unbound\-control(8)\fP tool.
 Please see that manpage on how to perform a safe cookie secret rollover.
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4071,7 +4071,7 @@ to 65535.
 A value from the \(aqReserved for Local/Experimental\(aq range (65001\-65534)
 should be used.
 .sp
-Default: 65001
+Default: \fB65001\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4086,7 +4086,7 @@ set to \fB2\fP, responses with Extended DNS Errors concerning DNSSEC failures
 will also contain a descriptive text message about the reason for the
 failure.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4102,7 +4102,7 @@ work.
 .UNINDENT
 .UNINDENT
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4121,7 +4121,7 @@ It is advised that the
 \fI\%qname\-minimisation\fP option is also
 enabled to increase privacy on the outgoing reports.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .SH REMOTE CONTROL OPTIONS
 .sp
@@ -4141,7 +4141,7 @@ To setup the correct self\-signed certificates use the
 The option is used to enable remote control.
 If turned off, the server does not listen for control commands.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4179,7 +4179,7 @@ the server for the change to take effect.
 .UNINDENT
 .UNINDENT
 .sp
-Default: 8953
+Default: \fB8953\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4189,7 +4189,7 @@ For localhost
 disable the use of TLS by setting this option to \(dqno\(dq.
 For local sockets, TLS is disabled and the value of this option is ignored.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4200,7 +4200,7 @@ This file is generated by the
 This file is used by the Unbound server, but not by
 \fI\%unbound\-control(8)\fP\&.
 .sp
-Default: unbound_server.key
+Default: \fBunbound_server.key\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4211,7 +4211,7 @@ This file is generated by the
 This file is used by the Unbound server, and also by
 \fI\%unbound\-control(8)\fP\&.
 .sp
-Default: unbound_server.pem
+Default: \fBunbound_server.pem\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4221,7 +4221,7 @@ This file is generated by the
 \fI\%unbound\-control\-setup(8)\fP utility.
 This file is used by \fI\%unbound\-control(8)\fP\&.
 .sp
-Default: unbound_control.key
+Default: \fBunbound_control.key\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4232,7 +4232,7 @@ This file is generated by the
 \fI\%unbound\-control\-setup(8)\fP utility.
 This file is used by \fI\%unbound\-control(8)\fP\&.
 .sp
-Default: unbound_control.pem
+Default: \fBunbound_control.pem\fP
 .UNINDENT
 .SH STUB ZONE OPTIONS
 .sp
@@ -4346,7 +4346,7 @@ zone.
 Thus, if the hint list is slightly outdated, the resolver picks up a
 correct list online.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4358,14 +4358,14 @@ This can lead to using less specific configured forward/stub/auth zones if
 any, or end up to otherwise normal recursive resolution for that particular
 query.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B stub\-tls\-upstream: \fI<yes or no>\fP 
 Enabled or disable whether the queries to this stub use TLS for transport.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4379,7 +4379,7 @@ Alternate syntax for
 If it is set to \(dqyes\(dq then upstream queries use TCP only for transport
 regardless of global flag \fI\%tcp\-upstream\fP\&.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4387,7 +4387,7 @@ Default: no
 If enabled, data inside the stub is not cached.
 This is useful when you want immediate changes to be visible.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .SH FORWARD ZONE OPTIONS
 .sp
@@ -4483,7 +4483,7 @@ This can lead to using less specific configured forward/stub/auth zones if
 any, or end up to otherwise normal recursive resolution for that particular
 query.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4495,7 +4495,7 @@ If you enable this, also configure a
 \fI\%tls\-win\-cert\fP to load CA certs, otherwise
 the connections cannot be authenticated.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4509,7 +4509,7 @@ Alternate syntax for
 If it is set to \(dqyes\(dq then upstream queries use TCP only for transport
 regardless of global flag \fI\%tcp\-upstream\fP\&.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4517,7 +4517,7 @@ Default: no
 If enabled, data inside the forward is not cached.
 This is useful when you want immediate changes to be visible.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .SH AUTHORITY ZONE OPTIONS
 .sp
@@ -4674,7 +4674,7 @@ If enabled, Unbound falls back to querying the internet as a resolver for
 this zone when lookups fail.
 For example for DNSSEC validation failures.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4692,7 +4692,7 @@ If \fI\%for\-downstream: no\fP and
 Unbound will DNSSEC validate the contents of the zone before serving the
 zone contents to clients and store validation results in the cache.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4705,7 +4705,7 @@ this zone, it\(aqll fetch the data directly from the zone data.
 Turn it on when you want Unbound to provide recursion for downstream
 clients, and use the zone data as a local copy to speed up lookups.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4716,7 +4716,7 @@ This includes glue in the zone and data from the zone file, and excludes
 comments from the zone file.
 When there is a DNSSEC chain of trust, DNSSEC signatures are checked too.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4738,7 +4738,7 @@ the absence of the ZONEMD fails.
 With the option enabled, the absence of a ZONEMD is always a failure, also
 for nonDNSSEC signed zones.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4760,7 +4760,7 @@ The value \fB0\fP disables the feature.
 Only consider for untrusted/misbehaving primaries that could hog resources
 and bring down the resolver.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4772,7 +4772,7 @@ The value \fB0\fP disables the feature.
 Only consider for untrusted/misbehaving primaries that could hog resources
 and bring down the resolver.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .SH VIEW OPTIONS
 .sp
@@ -4852,7 +4852,7 @@ If enabled, it attempts to use the global
 \fI\%local\-data\fP if there is no match in the
 view specific options.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .SH PYTHON MODULE OPTIONS
 .sp
@@ -4941,7 +4941,7 @@ filter responses regardless of DNS64 synthesis.
 This sets the DNS64 prefix to use to synthesize AAAA records with.
 It must be /96 or shorter.
 .sp
-Default: 64:ff9b::/96
+Default: \fB64:ff9b::/96\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4957,7 +4957,7 @@ Debugging feature!
 If enabled, synthesize all AAAA records despite the presence of actual AAAA
 records.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -4981,7 +4981,7 @@ Use NAT64 to reach IPv4\-only servers.
 Consider also enabling \fI\%prefer\-ip6\fP
 to prefer native IPv6 connections to nameservers.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5000,7 +5000,7 @@ Allowing the NAT64 prefix is useful when using do\-not\-query\-address
 for a cluster of machines that is IPv6\-only and uses NAT64, but does
 not have internet access.
 .sp
-Default: 64:ff9b::/96 (same as \fI\%dns64\-prefix\fP)
+Default: \fB64:ff9b::/96\fP (same as \fI\%dns64\-prefix\fP)
 .UNINDENT
 .SH DNSCRYPT OPTIONS
 .sp
@@ -5018,7 +5018,7 @@ You can use dnscrypt\-wrapper to generate those:
 Whether or not the dnscrypt config should be enabled.
 You may define configuration but not activate it.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5100,7 +5100,7 @@ The shared secret cache is used when a same client is making multiple
 queries using the same public key.
 It saves a substantial amount of CPU.
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5122,7 +5122,7 @@ In bytes or use m(mega), k(kilo), g(giga).
 The nonce cache is used to prevent dnscrypt message replaying.
 Client nonce should be unique for any pair of client pk/server sk.
 .sp
-Default: 4m
+Default: \fB4m\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5221,7 +5221,7 @@ If enabled, the address check is skipped when the client query contains an
 ECS record.
 And the lookup in the regular cache is skipped.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5229,7 +5229,7 @@ Default: no
 Specifies the maximum prefix length of the client source address we are
 willing to expose to third parties for IPv6.
 .sp
-Default: 56
+Default: \fB56\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5237,7 +5237,7 @@ Default: 56
 Specifies the maximum prefix length of the client source address we are
 willing to expose to third parties for IPv4.
 .sp
-Default: 24
+Default: \fB24\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5245,9 +5245,9 @@ Default: 24
 Specifies the minimum prefix length of the IPv6 source mask we are willing
 to accept in queries.
 Shorter source masks result in REFUSED answers.
-Source mask of 0 is always accepted.
+Source mask of \fB0\fP is always accepted.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5255,8 +5255,9 @@ Default: 0
 Specifies the minimum prefix length of the IPv4 source mask we are willing
 to accept in queries.
 Shorter source masks result in REFUSED answers.
-Source mask of 0 is always accepted.
-Default: 0
+Source mask of \fB0\fP is always accepted.
+.sp
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5265,7 +5266,7 @@ Specifies the maximum number of subnets ECS answers kept in the ECS radix
 tree.
 This number applies for each qname/qclass/qtype tuple.
 .sp
-Default: 100
+Default: \fB100\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5274,7 +5275,7 @@ Specifies the maximum number of subnets ECS answers kept in the ECS radix
 tree.
 This number applies for each qname/qclass/qtype tuple.
 .sp
-Default: 100
+Default: \fB100\fP
 .UNINDENT
 .SH OPPORTUNISTIC IPSEC SUPPORT MODULE OPTIONS
 .sp
@@ -5336,7 +5337,7 @@ The IPsec module still needs to be defined in the
 This option facilitates turning on/off the module without
 restarting/reloading Unbound.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5356,7 +5357,7 @@ If enabled Unbound requires the external hook to return a success value of
 Failing to do so Unbound will reply with SERVFAIL.
 The A/AAAA answer will also not be cached.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5364,7 +5365,7 @@ Default: no
 Time to live maximum for A/AAAA cached records after calling the external
 hook.
 .sp
-Default: 3600
+Default: \fB3600\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5376,7 +5377,7 @@ If set to no, the hook will not be called and the answer to the A/AAAA
 query will be SERVFAIL.
 Mainly used for testing.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5466,7 +5467,7 @@ as the name suggests, is not of any practical use.
 Depending on the build\-time configuration, \fBredis\fP backend may also be
 used as described above.
 .sp
-Default: testframe
+Default: \fBtestframe\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5478,7 +5479,7 @@ predictable operationally.
 If the backend database is shared by multiple Unbound instances, all
 instances must use the same secret seed.
 .sp
-Default: \(dqdefault\(dq
+Default: \fB\(dqdefault\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5487,7 +5488,7 @@ If the backend should be read from, but not written to.
 This makes this instance not store dns messages in the backend.
 But if data is available it is retrieved.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5505,7 +5506,7 @@ If also
 is enabled, the expired response is delayed until the timeout expires.
 Unless the lookup succeeds within the timeout.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .sp
 The following \fBcachedb:\fP options are specific to the \fBredis\fP backend.
@@ -5517,14 +5518,14 @@ In general an IP address should be specified as otherwise Unbound will have
 to resolve the name of the server every time it establishes a connection to
 the server.
 .sp
-Default: 127.0.0.1
+Default: \fB127.0.0.1\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B redis\-server\-port: \fI<port number>\fP 
 The TCP port number of the Redis server.
 .sp
-Default: 6379
+Default: \fB6379\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5532,7 +5533,7 @@ Default: 6379
 The unix socket path to connect to the Redis server.
 Unix sockets may have better throughput than the IP address option.
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5540,7 +5541,7 @@ Default: \(dq\(dq (disabled)
 The Redis AUTH password to use for the Redis server.
 Only relevant if Redis is configured for client password authorisation.
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5550,7 +5551,7 @@ If this timeout expires Unbound closes the connection, treats it as if the
 Redis server does not have the requested data, and will try to re\-establish
 a new connection later.
 .sp
-Default: 100
+Default: \fB100\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5560,7 +5561,7 @@ If \fB0\fP, it uses the
 \fI\%redis\-timeout\fP
 value.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5570,7 +5571,7 @@ If \fB0\fP, it uses the
 \fI\%redis\-timeout\fP
 value.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5590,7 +5591,7 @@ Redis \(dqSET ... EX\(dq support is required for this option (Redis >= 2.6.12).
 .UNINDENT
 .UNINDENT
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5604,7 +5605,7 @@ instance for multiple unrelated applications.
 The default database in Redis is 0 while other logical databases need to be
 explicitly SELECT\(aqed upon connecting.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5620,14 +5621,14 @@ If specified, all Redis read commands will go to this replica server, while
 the write commands will go to the
 \fI\%redis\-server\-host\fP\&.
 .sp
-Default: \(dq\(dq (disabled).
+Default: \fB\(dq\(dq\fP (disabled).
 .UNINDENT
 .INDENT 0.0
 .TP
 .B redis\-replica\-server\-port: \fI<port number>\fP 
 The TCP port number of the Redis replica server.
 .sp
-Default: 6379
+Default: \fB6379\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5635,7 +5636,7 @@ Default: 6379
 The unix socket path to connect to the Redis replica server.
 Unix sockets may have better throughput than the IP address option.
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5643,7 +5644,7 @@ Default: \(dq\(dq (disabled)
 The Redis AUTH password to use for the Redis server.
 Only relevant if Redis is configured for client password authorisation.
 .sp
-Default: \(dq\(dq (disabled)
+Default: \fB\(dq\(dq\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5654,7 +5655,7 @@ If this timeout expires Unbound closes the connection, treats it as if the
 Redis server does not have the requested data, and will try to re\-establish
 a new connection later.
 .sp
-Default: 100
+Default: \fB100\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5664,7 +5665,7 @@ If \fB0\fP, it uses the
 \fI\%redis\-replica\-timeout\fP
 value.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5674,7 +5675,7 @@ If \fB0\fP, it uses the
 \fI\%redis\-replica\-timeout\fP
 value.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5682,7 +5683,7 @@ Default: 0
 Same as \fI\%redis\-logical\-db\fP but
 for the Redis replica server.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .SH DNSTAP OPTIONS
 .sp
@@ -5703,14 +5704,14 @@ If yes, it connects to the DNSTAP server and if any of the
 \fIdnstap\-log\-..\-messages:\fP options is enabled it sends logs for those
 messages to the server.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B dnstap\-bidirectional: \fI<yes or no>\fP 
 Use frame streams in bidirectional mode to transfer DNSTAP messages.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5718,7 +5719,7 @@ Default: yes
 Sets the unix socket file name for connecting to the server that is
 listening on that socket.
 .sp
-Default: @DNSTAP_SOCKET_PATH@
+Default: \fB@DNSTAP_SOCKET_PATH@\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5726,7 +5727,7 @@ Default: @DNSTAP_SOCKET_PATH@
 If \fB\(dq\(dq\fP, the unix socket is used, if set with an IP address (IPv4 or
 IPv6) that address is used to connect to the server.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5735,7 +5736,7 @@ Set this to use TLS to connect to the server specified in
 \fI\%dnstap\-ip\fP\&.
 If set to no, TCP is used to connect to the server.
 .sp
-Default: yes
+Default: \fByes\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5744,7 +5745,7 @@ The TLS server name to authenticate the server with.
 Used when \fI\%dnstap\-tls: yes\fP is set.
 If \fB\(dq\(dq\fP it is ignored.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5753,7 +5754,7 @@ The pem file with certs to verify the TLS server certificate.
 If \fB\(dq\(dq\fP the server default cert bundle is used, or the windows cert
 bundle on windows.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5761,42 +5762,42 @@ Default: \(dq\(dq
 The client key file for TLS client authentication.
 If \fB\(dq\(dq\fP client authentication is not used.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B dnstap\-tls\-client\-cert\-file: \fI<file name>\fP 
 The client cert file for TLS client authentication.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B dnstap\-send\-identity: \fI<yes or no>\fP 
 If enabled, the server identity is included in the log messages.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B dnstap\-send\-version: \fI<yes or no>\fP 
 If enabled, the server version if included in the log messages.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B dnstap\-identity: \fI<string>\fP 
 The identity to send with messages, if \fB\(dq\(dq\fP the hostname is used.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B dnstap\-version: \fI<string>\fP 
 The version to send with messages, if \fB\(dq\(dq\fP the package version is used.
 .sp
-Default: \(dq\(dq
+Default: \fB\(dq\(dq\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5808,7 +5809,7 @@ otherwise not be reliable.
 For example 10 would spend only 1/10th time on logging, and 100 would only
 spend a hundredth of the time on logging.
 .sp
-Default: 0 (disabled)
+Default: \fB0\fP (disabled)
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5816,7 +5817,7 @@ Default: 0 (disabled)
 Enable to log resolver query messages.
 These are messages from Unbound to upstream servers.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5824,7 +5825,7 @@ Default: no
 Enable to log resolver response messages.
 These are replies from upstream servers to Unbound.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5832,7 +5833,7 @@ Default: no
 Enable to log client query messages.
 These are client queries to Unbound.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -5840,21 +5841,21 @@ Default: no
 Enable to log client response messages.
 These are responses from Unbound to clients.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B dnstap\-log\-forwarder\-query\-messages: \fI<yes or no>\fP 
 Enable to log forwarder query messages.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
 .B dnstap\-log\-forwarder\-response\-messages: \fI<yes or no>\fP 
 Enable to log forwarder response messages.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .SH RESPONSE POLICY ZONE OPTIONS
 .sp
@@ -6072,7 +6073,7 @@ The CNAME target domain to use if the cname action is configured for
 .B rpz\-log: \fI<yes or no>\fP 
 Log all applied RPZ actions for this RPZ zone.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -6087,7 +6088,7 @@ flag.
 This allows certain clients, like dnsmasq, to infer that the domain is
 externally blocked.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -6097,7 +6098,7 @@ zone information are answered to downstream clients.
 This is useful for monitoring scripts, that can then access the SOA
 information to check if the RPZ information is up to date.
 .sp
-Default: no
+Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -6125,7 +6126,7 @@ The value \fB0\fP disables the feature.
 Only consider for untrusted/misbehaving primaries that could hog resources
 and bring down the resolver.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -6137,7 +6138,7 @@ The value \fB0\fP disables the feature.
 Only consider for untrusted/misbehaving primaries that could hog resources
 and bring down the resolver.
 .sp
-Default: 0
+Default: \fB0\fP
 .UNINDENT
 .SH MEMORY CONTROL EXAMPLE
 .sp

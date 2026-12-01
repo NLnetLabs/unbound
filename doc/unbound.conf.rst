@@ -220,7 +220,7 @@ These options are part of the ``server:`` section.
     time via remote control. See :doc:`unbound(8)</manpages/unbound>` and
     :doc:`unbound-control(8)</manpages/unbound-control>` respectively.
 
-    Default: 1
+    Default: ``1``
 
 
 @@UAHL@unbound.conf@statistics-interval@@: *<seconds>*
@@ -232,14 +232,14 @@ These options are part of the ``server:`` section.
     (but can be 0).
     This is because the median calculation requires data to be present.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@statistics-cumulative@@: *<yes or no>*
     If enabled, statistics are cumulative since starting Unbound, without
     clearing the statistics counters after logging the statistics.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@extended-statistics@@: *<yes or no>*
@@ -249,7 +249,7 @@ These options are part of the ``server:`` section.
     :doc:`unbound-control(8)</manpages/unbound-control>`.
     Keeping track of more statistics takes time.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@statistics-inhibit-zero@@: *<yes or no>*
@@ -260,19 +260,19 @@ These options are part of the ``server:`` section.
     (except NOERROR, FORMERR, SERVFAIL, NXDOMAIN, NOTIMPL, REFUSED)
     and PRZ actions.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@num-threads@@: *<number>*
     The number of threads to create to serve clients. Use 1 for no threading.
 
-    Default: 1
+    Default: ``1``
 
 
 @@UAHL@unbound.conf@port@@: *<port number>*
     The port number on which the server responds to queries.
 
-    Default: 53
+    Default: ``53``
 
 
 @@UAHL@unbound.conf@interface@@: *<IP address or interface name[@port]>*
@@ -307,7 +307,7 @@ These options are part of the ``server:`` section.
     This feature is experimental, and needs support in your OS for particular
     socket options.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@interface-automatic-ports@@: *"<string>"*
@@ -321,7 +321,7 @@ These options are part of the ``server:`` section.
     also HTTPS or DNS-over-TLS port numbers by putting them in the list as
     well.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@outgoing-interface@@: *<IPv4/IPv6 address or IPv6 netblock>*
@@ -371,7 +371,7 @@ These options are part of the ``server:`` section.
     account for cases where the request list is full and avoid file descriptor
     starvation.
 
-    Default: 4096 (libevent) / 960 (minievent) / 48 (windows)
+    Default: ``4096`` (libevent) / ``960`` (minievent) / ``48`` (windows)
 
 
 @@UAHL@unbound.conf@outgoing-port-permit@@: *<port number or range>*
@@ -408,7 +408,7 @@ These options are part of the ``server:`` section.
     queries to authoritative servers are done.
     For larger installations increasing this value is a good idea.
 
-    Default: 10
+    Default: ``10``
 
 
 @@UAHL@unbound.conf@incoming-num-tcp@@: *<number>*
@@ -417,7 +417,7 @@ These options are part of the ``server:`` section.
     queries from clients are accepted.
     For larger installations increasing this value is a good idea.
 
-    Default: 10
+    Default: ``10``
 
 
 @@UAHL@unbound.conf@edns-buffer-size@@: *<number>*
@@ -432,7 +432,7 @@ These options are part of the ``server:`` section.
     (probably also for this resolver, consider tuning
     :ref:`outgoing-num-tcp<unbound.conf.outgoing-num-tcp>`).
 
-    Default: 1232 (`DNS Flag Day 2020 recommendation
+    Default: ``1232`` (`DNS Flag Day 2020 recommendation
     <https://dnsflagday.net/2020/>`__)
 
 
@@ -442,7 +442,7 @@ These options are part of the ``server:`` section.
     client, always.
     Suggested values are 512 to 4096.
 
-    Default: 1232 (same as :ref:`edns-buffer-size<unbound.conf.edns-buffer-size>`)
+    Default: ``1232`` (same as :ref:`edns-buffer-size<unbound.conf.edns-buffer-size>`)
 
 
 @@UAHL@unbound.conf@stream-wait-size@@: *<number>*
@@ -456,7 +456,7 @@ These options are part of the ``server:`` section.
     number of requests that can be queued up per connection is also limited,
     with further requests waiting in TCP buffers.
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@msg-buffer-size@@: *<number>*
@@ -467,7 +467,7 @@ These options are part of the ``server:`` section.
     Can be reduced to use less memory, but some requests for DNS data, such as
     for huge resource records, will result in a SERVFAIL reply to the client.
 
-    Default: 65552
+    Default: ``65552``
 
 
 @@UAHL@unbound.conf@msg-cache-size@@: *<number>*
@@ -475,7 +475,7 @@ These options are part of the ``server:`` section.
     A plain number is in bytes, append 'k', 'm' or 'g' for kilobytes, megabytes
     or gigabytes (1024*1024 bytes in a megabyte).
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@msg-cache-slabs@@: *<number>*
@@ -498,7 +498,7 @@ These options are part of the ``server:`` section.
     to work on the existing queries.
     Default depends on compile options.
 
-    Default: 2048 (libevent) / 512 (minievent) / 24 (windows)
+    Default: ``2048`` (libevent) / ``512`` (minievent) / ``24`` (windows)
 
 
 @@UAHL@unbound.conf@jostle-timeout@@: *<msec>*
@@ -526,7 +526,7 @@ These options are part of the ``server:`` section.
 
     about (2048/2)*5 = 5120 qps by default.
 
-    Default: 200
+    Default: ``200``
 
 
 @@UAHL@unbound.conf@delay-close@@: *<msec>*
@@ -537,14 +537,14 @@ These options are part of the ``server:`` section.
     When timeouts happen you need extra sockets, it checks the ID and remote IP
     of packets, and unwanted packets are added to the unwanted packet counter.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@udp-connect@@: *<yes or no>*
     Perform *connect(2)* for UDP sockets that mitigates ICMP side channel
     leakage.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@unknown-server-time-limit@@: *<msec>*
@@ -552,7 +552,7 @@ These options are part of the ``server:`` section.
     Increase this if you are behind a slow satellite link, to eg. 1128.
     That would then avoid re-querying every initial query because it times out.
 
-    Default: 376
+    Default: ``376``
 
 
 @@UAHL@unbound.conf@discard-timeout@@: *<msec>*
@@ -568,7 +568,7 @@ These options are part of the ``server:`` section.
     A value of ``1900`` msec is suggested.
     The value ``0`` disables it.
 
-    Default: 1900
+    Default: ``1900``
 
 
 @@UAHL@unbound.conf@wait-limit@@: *<number>*
@@ -578,7 +578,7 @@ These options are part of the ``server:`` section.
     destination.
     The value ``0`` disables all wait limits.
 
-    Default: 1000
+    Default: ``1000``
 
 
 @@UAHL@unbound.conf@wait-limit-cookie@@: *<number>*
@@ -590,7 +590,7 @@ These options are part of the ``server:`` section.
     for cookie validated queries.
     The value ``0`` disables wait limits for cookie validated queries.
 
-    Default: 10000
+    Default: ``10000``
 
 
 @@UAHL@unbound.conf@wait-limit-netblock@@: *<netblock>* *<number>*
@@ -637,7 +637,7 @@ These options are part of the ``server:`` section.
 
     On Solaris ``ndd -set /dev/udp udp_max_buf 8388608``.
 
-    Default: 0 (use system value)
+    Default: ``0`` (use system value)
 
 
 @@UAHL@unbound.conf@so-sndbuf@@: *<number>*
@@ -663,7 +663,7 @@ These options are part of the ``server:`` section.
     On BSD, Solaris changes are similar to
     :ref:`so-rcvbuf<unbound.conf.so-rcvbuf>`.
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@so-reuseport@@: *<yes or no>*
@@ -683,7 +683,7 @@ These options are part of the ``server:`` section.
     At extreme load it could be better to turn it off to distribute the queries
     evenly, reported for Linux systems (4.4.x).
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@ip-transparent@@: *<yes or no>*
@@ -703,7 +703,7 @@ These options are part of the ``server:`` section.
     The option uses IP_BINDANY on FreeBSD systems and SO_BINDANY on OpenBSD
     systems.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ip-freebind@@: *<yes or no>*
@@ -716,7 +716,7 @@ These options are part of the ``server:`` section.
     :ref:`ip-transparent<unbound.conf.ip-transparent>` option is also
     available.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ip-dscp@@: *<number>*
@@ -731,7 +731,7 @@ These options are part of the ``server:`` section.
     A plain number is in bytes, append 'k', 'm' or 'g' for kilobytes, megabytes
     or gigabytes (1024*1024 bytes in a megabyte).
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@rrset-cache-slabs@@: *<number>*
@@ -753,18 +753,18 @@ These options are part of the ``server:`` section.
     Downstream clients also see the lower TTL.
 
 
-    Default: 86400 (1 day)
+    Default: ``86400`` (1 day)
 
 
 @@UAHL@unbound.conf@cache-min-ttl@@: *<seconds>*
     Time to live minimum for RRsets and messages in the cache.
     If the minimum kicks in, the data is cached for longer than the domain
     owner intended, and thus less queries are made to look up the data.
-    Zero makes sure the data in the cache is as the domain owner intended,
+    ``0`` makes sure the data in the cache is as the domain owner intended,
     higher values, especially more than an hour or so, can lead to trouble as
     the data in the cache does not match up with the actual data any more.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@cache-max-negative-ttl@@: *<seconds>*
@@ -772,7 +772,7 @@ These options are part of the ``server:`` section.
     authority section that is limited in time.
     This applies to NXDOMAIN and NODATA answers.
 
-    Default: 3600
+    Default: ``3600``
 
 
 @@UAHL@unbound.conf@cache-min-negative-ttl@@: *<seconds>*
@@ -784,7 +784,7 @@ These options are part of the ``server:`` section.
     In that case you can set this to ``1`` to honor the upstream TTL.
     This applies to NXDOMAIN and NODATA answers.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@infra-host-ttl@@: *<seconds>*
@@ -792,7 +792,7 @@ These options are part of the ``server:`` section.
     The host cache contains roundtrip timing, lameness and EDNS support
     information.
 
-    Default: 900
+    Default: ``900``
 
 
 @@UAHL@unbound.conf@infra-cache-slabs@@: *<number>*
@@ -809,7 +809,7 @@ These options are part of the ``server:`` section.
 @@UAHL@unbound.conf@infra-cache-numhosts@@: *<number>*
     Number of hosts for which information is cached.
 
-    Default: 10000
+    Default: ``10000``
 
 
 @@UAHL@unbound.conf@infra-cache-min-rtt@@: *<msec>*
@@ -818,14 +818,14 @@ These options are part of the ``server:`` section.
     Increase this value if using forwarders needing more time to do recursive
     name resolution.
 
-    Default: 50
+    Default: ``50``
 
 
 @@UAHL@unbound.conf@infra-cache-max-rtt@@: *<msec>*
     Upper limit for dynamic retransmit timeout calculation in infrastructure
     cache.
 
-    Default: 120000 (2 minutes)
+    Default: ``120000`` (2 minutes)
 
 
 @@UAHL@unbound.conf@infra-keep-probing@@: *<yes or no>*
@@ -836,7 +836,7 @@ These options are part of the ``server:`` section.
     :ref:`infra-host-ttl<unbound.conf.infra-host-ttl>` time to get probed
     again.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@define-tag@@: *"<list of tags>"*
@@ -849,7 +849,7 @@ These options are part of the ``server:`` section.
 @@UAHL@unbound.conf@do-ip4@@: *<yes or no>*
     Enable or disable whether IPv4 queries are answered or issued.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@do-ip6@@: *<yes or no>*
@@ -860,7 +860,7 @@ These options are part of the ``server:`` section.
     traffic, it does not impact the contents of the DNS traffic, which may have
     IPv4 (A) and IPv6 (AAAA) addresses in it.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@prefer-ip4@@: *<yes or no>*
@@ -870,26 +870,26 @@ These options are part of the ``server:`` section.
     owned by one operator and the reputation of the netblock /64 is an issue,
     using IPv4 then uses the IPv4 filters that the upstream servers have.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@prefer-ip6@@: *<yes or no>*
     If enabled, prefer IPv6 transport for sending DNS queries to internet
     nameservers.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@do-udp@@: *<yes or no>*
     Enable or disable whether UDP queries are answered or issued.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@do-tcp@@: *<yes or no>*
     Enable or disable whether TCP queries are answered or issued.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@tcp-mss@@: *<number>*
@@ -929,33 +929,33 @@ These options are part of the ``server:`` section.
     :ref:`edns-tcp-keepalive<unbound.conf.edns-tcp-keepalive>`
     is enabled.
 
-    Default: 30000 (30 seconds)
+    Default: ``30000`` (30 seconds)
 
 
 @@UAHL@unbound.conf@tcp-reuse-timeout@@: *<msec>*
     The period Unbound will keep TCP persistent connections open to authority
     servers.
 
-    Default: 60000 (60 seconds)
+    Default: ``60000`` (60 seconds)
 
 
 @@UAHL@unbound.conf@max-reuse-tcp-queries@@: *<number>*
     The maximum number of queries that can be sent on a persistent TCP
     connection.
 
-    Default: 200
+    Default: ``200``
 
 
 @@UAHL@unbound.conf@tcp-auth-query-timeout@@: *<number>*
     Timeout in milliseconds for TCP queries to auth servers.
 
-    Default: 3000 (3 seconds)
+    Default: ``3000`` (3 seconds)
 
 
 @@UAHL@unbound.conf@edns-tcp-keepalive@@: *<yes or no>*
     Enable or disable EDNS TCP Keepalive.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@edns-tcp-keepalive-timeout@@: *<msec>*
@@ -969,7 +969,7 @@ These options are part of the ``server:`` section.
     timeout value to the client to encourage it to close the connection before
     the server times out.
 
-    Default: 120000 (2 minutes)
+    Default: ``120000`` (2 minutes)
 
 
 @@UAHL@unbound.conf@sock-queue-timeout@@: *<sec>*
@@ -982,7 +982,7 @@ These options are part of the ``server:`` section.
     It uses timestamp socket options.
     The socket option is available on the Linux and FreeBSD platforms.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@tcp-upstream@@: *<yes or no>*
@@ -994,7 +994,7 @@ These options are part of the ``server:`` section.
     :ref:`stub-tcp-upstream<unbound.conf.stub.stub-tcp-upstream>`
     respectively.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@udp-upstream-without-downstream@@: *<yes or no>*
@@ -1002,7 +1002,7 @@ These options are part of the ``server:`` section.
     Useful for TLS service providers, that want no UDP downstream but use UDP
     to fetch data upstream.
 
-    Default: no (no changes)
+    Default: ``no`` (no changes)
 
 
 @@UAHL@unbound.conf@tls-upstream@@: *<yes or no>*
@@ -1031,7 +1031,7 @@ These options are part of the ``server:`` section.
     :ref:`stub-tls-upstream<unbound.conf.stub.stub-tls-upstream>`
     options are ignored, as if they had been set to yes.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ssl-upstream@@: *<yes or no>*
@@ -1064,7 +1064,7 @@ These options are part of the ``server:`` section.
         Unbound needs to be compiled with libnghttp2 in order to provide
         DNS-over-HTTPS.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf@ssl-service-key@@: *<file>*
@@ -1074,7 +1074,7 @@ These options are part of the ``server:`` section.
 @@UAHL@unbound.conf@tls-service-pem@@: *<file>*
     The public key certificate pem file for the tls service.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf@ssl-service-pem@@: *<file>*
@@ -1086,7 +1086,7 @@ These options are part of the ``server:`` section.
     Only interfaces configured with that port number as @number get the TLS
     service.
 
-    Default: 853
+    Default: ``853``
 
 
 @@UAHL@unbound.conf@ssl-port@@: *<number>*
@@ -1103,7 +1103,7 @@ These options are part of the ``server:`` section.
     DNS-over-TLS connections.
     It is read at start up before permission drop and chroot.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf@ssl-cert-bundle@@: *<file>*
@@ -1119,7 +1119,7 @@ These options are part of the ``server:`` section.
     other systems.
     On other systems, this option enables the system certificates.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@tls-system-cert@@: *<yes or no>*
@@ -1159,14 +1159,14 @@ These options are part of the ``server:`` section.
     Then there is 32 bytes random data for an AES key and then 32 bytes random
     data for the HMAC key.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@tls-ciphers@@: *<string with cipher list>*
     Set the list of ciphers to allow when serving TLS.
     Use ``""`` for default ciphers.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@tls-ciphersuites@@: *<string with ciphersuites list>*
@@ -1174,7 +1174,7 @@ These options are part of the ``server:`` section.
     This is for newer TLS 1.3 connections.
     Use ``""`` for default ciphersuites.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@tls-use-sni@@: *<yes or no>*
@@ -1182,7 +1182,7 @@ These options are part of the ``server:`` section.
 
     .. note:: Changing the value requires a restart.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@tls-protocols@@: *"<list of protocols>"*
@@ -1192,7 +1192,7 @@ These options are part of the ``server:`` section.
 
     .. note:: Changing the value requires a restart.
 
-    Default: "TLSv1.2 TLSv1.3"
+    Default: ``"TLSv1.2 TLSv1.3"``
 
 
 @@UAHL@unbound.conf@pad-responses@@: *<yes or no>*
@@ -1200,14 +1200,14 @@ These options are part of the ``server:`` section.
     cause responses padded to the closest multiple of the size specified in
     :ref:`pad-responses-block-size<unbound.conf.pad-responses-block-size>`.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@pad-responses-block-size@@: *<number>*
     The block size with which to pad responses serviced over TLS.
     Only responses to padded queries will be padded.
 
-    Default: 468
+    Default: ``468``
 
 
 @@UAHL@unbound.conf@pad-queries@@: *<yes or no>*
@@ -1215,13 +1215,13 @@ These options are part of the ``server:`` section.
     closest multiple of the size specified in
     :ref:`pad-queries-block-size<unbound.conf.pad-queries-block-size>`.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@pad-queries-block-size@@: *<number>*
     The block size with which to pad queries sent over TLS upstreams.
 
-    Default: 128
+    Default: ``128``
 
 
 @@UAHL@unbound.conf@https-port@@: *<number>*
@@ -1229,20 +1229,20 @@ These options are part of the ``server:`` section.
     Only interfaces configured with that port number as @number get the HTTPS
     service.
 
-    Default: 443
+    Default: ``443``
 
 
 @@UAHL@unbound.conf@http-endpoint@@: *<endpoint string>*
     The HTTP endpoint to provide DNS-over-HTTPS service on.
 
-    Default: /dns-query
+    Default: ``/dns-query``
 
 
 @@UAHL@unbound.conf@http-max-streams@@: *<number of streams>*
     Number used in the SETTINGS_MAX_CONCURRENT_STREAMS parameter in the HTTP/2
     SETTINGS frame for DNS-over-HTTPS connections.
 
-    Default: 100
+    Default: ``100``
 
 
 @@UAHL@unbound.conf@http-query-buffer-size@@: *<size in bytes>*
@@ -1253,7 +1253,7 @@ These options are part of the ``server:`` section.
     A plain number is in bytes, append 'k', 'm' or 'g' for kilobytes, megabytes
     or gigabytes (1024*1024 bytes in a megabyte).
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@http-response-buffer-size@@: *<size in bytes>*
@@ -1264,7 +1264,7 @@ These options are part of the ``server:`` section.
     A plain number is in bytes, append 'k', 'm' or 'g' for kilobytes, megabytes
     or gigabytes (1024*1024 bytes in a megabyte).
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@http-nodelay@@: *<yes or no>*
@@ -1272,14 +1272,14 @@ These options are part of the ``server:`` section.
     service.
     Ignored if the option is not available.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@http-notls-downstream@@: *<yes or no>*
     Disable use of TLS for the downstream DNS-over-HTTP connections.
     Useful for local back end servers.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@proxy-protocol-port@@: *<portnr>*
@@ -1327,7 +1327,7 @@ These options are part of the ``server:`` section.
     disabled.
     This is similar to if QUIC is not in use, but then explicitly.
 
-    Default: 853
+    Default: ``853``
 
 
 @@UAHL@unbound.conf@quic-size@@: *<size in bytes>*
@@ -1337,13 +1337,13 @@ These options are part of the ``server:`` section.
     New connections receive connection refused when the limit is exceeded.
     New streams are reset when the limit is exceeded.
 
-    Default: 8m
+    Default: ``8m``
 
 
 @@UAHL@unbound.conf@use-systemd@@: *<yes or no>*
     Enable or disable systemd socket activation.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@do-daemonize@@: *<yes or no>*
@@ -1351,7 +1351,7 @@ These options are part of the ``server:`` section.
     daemon.
     Set the value to no when Unbound runs as systemd service.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@tcp-connection-limit@@: *<IP netblock> <limit>*
@@ -1599,7 +1599,7 @@ These options are part of the ``server:`` section.
     If given, a *chroot(2)* is done to the given directory.
     If you give ``""`` no *chroot(2)* is performed.
 
-    Default: @UNBOUND_CHROOT_DIR@
+    Default: ``@UNBOUND_CHROOT_DIR@``
 
 
 @@UAHL@unbound.conf@username@@: *<name>*
@@ -1611,7 +1611,7 @@ These options are part of the ``server:`` section.
     If you change the port number in the config file, and that new port number
     requires privileges, then a reload will fail; a restart is needed.
 
-    Default: @UNBOUND_USERNAME@
+    Default: ``@UNBOUND_USERNAME@``
 
 
 @@UAHL@unbound.conf@directory@@: *<directory>*
@@ -1623,7 +1623,7 @@ These options are part of the ``server:`` section.
     :ref:`include<unbound.conf.include>` file statements then those includes
     can be relative to the working directory.
 
-    Default: @UNBOUND_RUN_DIR@
+    Default: ``@UNBOUND_RUN_DIR@``
 
 
 @@UAHL@unbound.conf@logfile@@: *<filename>*
@@ -1640,7 +1640,7 @@ These options are part of the ``server:`` section.
     The logfile is reopened (for append) when the config file is reread, on
     SIGHUP.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf@use-syslog@@: *<yes or no>*
@@ -1649,7 +1649,7 @@ These options are part of the ``server:`` section.
     The logfile setting is overridden when
     :ref:`use-syslog: yes<unbound.conf.use-syslog>` is set.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@log-identity@@: *<string>*
@@ -1659,7 +1659,7 @@ These options are part of the ``server:`` section.
     run more than one instance of Unbound, with different configurations, so
     that the logs can be easily distinguished against.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@log-time-ascii@@: *<yes or no>*
@@ -1667,7 +1667,7 @@ These options are part of the ``server:`` section.
     No effect if using syslog, in that case syslog formats the timestamp
     printed into the log files.
 
-    Default: no (prints the seconds since 1970 in brackets)
+    Default: ``no`` (prints the seconds since 1970 in brackets)
 
 
 @@UAHL@unbound.conf@log-time-iso@@: *<yes or no>*
@@ -1675,7 +1675,7 @@ These options are part of the ``server:`` section.
     :ref:`log-time-ascii: yes<unbound.conf.log-time-ascii>`
     is also set.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@log-queries@@: *<yes or no>*
@@ -1685,7 +1685,7 @@ These options are part of the ``server:`` section.
     (significantly) slower.
     Odd (nonprintable) characters in names are printed as ``'?'``.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@log-replies@@: *<yes or no>*
@@ -1696,7 +1696,7 @@ These options are part of the ``server:`` section.
     (significantly) slower.
     Odd (nonprintable) characters in names are printed as ``'?'``.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@log-tag-queryreply@@: *<yes or no>*
@@ -1705,7 +1705,7 @@ These options are part of the ``server:`` section.
     :ref:`log-replies<unbound.conf.log-replies>`.
     This makes filtering logs easier.
 
-    Default: no (backwards compatible)
+    Default: ``no`` (backwards compatible)
 
 
 @@UAHL@unbound.conf@log-destaddr@@: *<yes or no>*
@@ -1714,7 +1714,7 @@ These options are part of the ``server:`` section.
     This disambiguates what type of traffic, eg. UDP or TCP, and to what local
     port the traffic was sent to.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@log-local-actions@@: *<yes or no>*
@@ -1723,7 +1723,7 @@ These options are part of the ``server:`` section.
     inform<unbound.conf.local-zone.type.inform>` print outs, but they are also
     printed for the other types of local zones.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@log-servfail@@: *<yes or no>*
@@ -1731,7 +1731,7 @@ These options are part of the ``server:`` section.
     This is separate from the verbosity debug logs, much smaller, and printed
     at the error level, not the info level of debug info from verbosity.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@log-thread-id@@: *<yes or no>*
@@ -1740,7 +1740,7 @@ These options are part of the ``server:`` section.
     counter.
     Can be useful when debugging with system tools.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@pidfile@@: *<filename>*
@@ -1760,7 +1760,7 @@ These options are part of the ``server:`` section.
 
     gracefully terminates.
 
-    Default: @UNBOUND_PIDFILE@
+    Default: ``@UNBOUND_PIDFILE@``
 
 
 @@UAHL@unbound.conf@root-hints@@: *<filename>*
@@ -1771,33 +1771,33 @@ These options are part of the ``server:`` section.
     The default may become outdated, when servers change, and then it is
     possible to use a root hints file with specific servers.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@hide-identity@@: *<yes or no>*
     If enabled 'id.server' and 'hostname.bind' queries are REFUSED.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@identity@@: *<string>*
     Set the identity to report.
     If set to ``""``, then the hostname of the server is returned.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@hide-version@@: *<yes or no>*
     If enabled 'version.server' and 'version.bind' queries are REFUSED.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@version@@: *<string>*
     Set the version to report.
     If set to ``""``, then the package version is returned.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@hide-http-user-agent@@: *<yes or no>*
@@ -1807,14 +1807,14 @@ These options are part of the ``server:`` section.
     If needed, it is better to explicitly set the
     :ref:`http-user-agent<unbound.conf.http-user-agent>` below.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@http-user-agent@@: *<string>*
     Set the HTTP User-Agent header for outgoing HTTP requests.
     If set to ``""``, then the package name and version are used.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf@nsid@@: *<string>*
@@ -1829,7 +1829,7 @@ These options are part of the ``server:`` section.
 @@UAHL@unbound.conf@hide-trustanchor@@: *<yes or no>*
     If enabled 'trustanchor.unbound' queries are REFUSED.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@target-fetch-policy@@: *<"list of numbers">*
@@ -1849,14 +1849,14 @@ These options are part of the ``server:`` section.
     while setting "-1 -1 -1 -1 -1" gives behaviour rumoured to be closer to
     that of BIND 8.
 
-    Default:  "3 2 1 0 0"
+    Default:  ``"3 2 1 0 0"``
 
 
 @@UAHL@unbound.conf@harden-short-bufsize@@: *<yes or no>*
     Very small EDNS buffer sizes from queries are ignored and are instead
     set to the normal UDP packet size (512 bytes).
 
-    Default: yes (per :rfc:`6891`)
+    Default: ``yes`` (per :rfc:`6891`)
 
 
 @@UAHL@unbound.conf@harden-large-queries@@: *<yes or no>*
@@ -1865,13 +1865,13 @@ These options are part of the ``server:`` section.
     Default is no, since it is legal protocol wise to send these, and could be
     necessary for operation if TSIG or EDNS payload is very large.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@harden-glue@@: *<yes or no>*
     Will trust glue only if it is within the servers authority.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@harden-unverified-glue@@: *<yes or no>*
@@ -1879,7 +1879,7 @@ These options are part of the ``server:`` section.
     Will try to resolve all out of zone (*unverified*) glue.
     Will fallback to the original glue if unable to resolve.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@harden-dnssec-stripped@@: *<yes or no>*
@@ -1894,7 +1894,7 @@ These options are part of the ``server:`` section.
     If turned off you run the risk of a downgrade attack that disables security
     for a zone.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@harden-below-nxdomain@@: *<yes or no>*
@@ -1912,7 +1912,7 @@ These options are part of the ``server:`` section.
         The NXDOMAIN must be secure, this means NSEC3 with optout is
         insufficient.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@harden-referral-path@@: *<yes or no>*
@@ -1930,7 +1930,7 @@ These options are part of the ``server:`` section.
     :ref:`target-fetch-policy<unbound.conf.target-fetch-policy>` to increase
     the max depth that is checked to.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@harden-algo-downgrade@@: *<yes or no>*
@@ -1955,7 +1955,7 @@ These options are part of the ``server:`` section.
         conforming signers and/or in multi-signer configurations that don't
         send all the advertised signatures.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@harden-unknown-additional@@: *<yes or no>*
@@ -1966,7 +1966,7 @@ These options are part of the ``server:`` section.
     If yes, it could hamper future protocol developments that want to add
     records.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@harden-cname-follow@@: *<yes or no>*
@@ -1977,7 +1977,7 @@ These options are part of the ``server:`` section.
     connectivity.
     Default is on to protect the cache integrity.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@use-caps-for-id@@: *<yes or no>*
@@ -1986,7 +1986,7 @@ These options are part of the ``server:`` section.
     servers and checks if the reply still has the correct casing.
     This feature is an experimental implementation of draft dns-0x20.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@caps-exempt@@: *<domain>*
@@ -2009,7 +2009,7 @@ These options are part of the ``server:`` section.
     upstream replies with a RCODE other than NOERROR, except when receiving
     NXDOMAIN from a DNSSEC signed zone.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@qname-minimisation-strict@@: *<yes or no>*
@@ -2020,7 +2020,7 @@ These options are part of the ``server:`` section.
     This option only has effect when
     :ref:`qname-minimisation<unbound.conf.qname-minimisation>` is enabled.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@aggressive-nsec@@: *<yes or no>*
@@ -2029,7 +2029,7 @@ These options are part of the ``server:`` section.
     It helps to reduce the query rate towards targets that get a very high
     nonexistent name lookup rate.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@private-address@@: *<IP address or subnet>*
@@ -2090,7 +2090,7 @@ These options are part of the ``server:`` section.
     The :ref:`do-not-query-localhost<unbound.conf.do-not-query-localhost>`
     option includes them, the zero subnets, when it is enabled.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@do-not-query-address@@: *<IP address>*
@@ -2111,7 +2111,7 @@ These options are part of the ``server:`` section.
     localhost as well.
     If no, then localhost can be used to send queries to.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@prefetch@@: *<yes or no>*
@@ -2120,7 +2120,7 @@ These options are part of the ``server:`` section.
     Turning it on gives about 10 percent more traffic and load on the machine,
     but popular items do not expire from the cache.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@prefetch-key@@: *<yes or no>*
@@ -2130,7 +2130,7 @@ These options are part of the ``server:`` section.
     It does use a little more CPU.
     Also if the cache is set to 0, it is no use.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@deny-any@@: *<yes or no>*
@@ -2141,14 +2141,14 @@ These options are part of the ``server:`` section.
     The option stops the DNSSEC validation from processing, possibly lengthy,
     ANY responses, when the option is enabled.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@rrset-roundrobin@@: *<yes or no>*
     If yes, Unbound rotates RRSet order in response (the random number is taken
     from the query ID, for speed and thread safety).
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@minimal-responses@@: *<yes or no>*
@@ -2163,7 +2163,7 @@ These options are part of the ``server:`` section.
     Enabling prefetch can benefit clients that need the additional content
     by trying to keep that content fresh in the cache.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@disable-dnssec-lame-check@@: *<yes or no>*
@@ -2173,7 +2173,7 @@ These options are part of the ``server:`` section.
     The validator will insist in RRSIGs for DNSSEC signed domains regardless of
     this setting, if a trust anchor is loaded.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@module-config@@: *"<module names>"*
@@ -2221,7 +2221,7 @@ These options are part of the ``server:`` section.
 
     The ``cachedb`` module is best to be placed after the ``validator`` module.
 
-    Default: "validator iterator"
+    Default: ``"validator iterator"``
 
 
 @@UAHL@unbound.conf@trust-anchor-file@@: *<filename>*
@@ -2229,7 +2229,7 @@ These options are part of the ``server:`` section.
     Both DS and DNSKEY entries can appear in the file.
     The format of the file is the standard DNS Zone file format.
 
-    Default: "" (no trust anchor file)
+    Default: ``""`` (no trust anchor file)
 
 
 @@UAHL@unbound.conf@auto-trust-anchor-file@@: *<filename>*
@@ -2246,7 +2246,7 @@ These options are part of the ``server:`` section.
     it must also be inside the :ref:`chroot<unbound.conf.chroot>` (if that is
     used).
 
-    Default: "" (no auto trust anchor file)
+    Default: ``""`` (no auto trust anchor file)
 
 
 @@UAHL@unbound.conf@trust-anchor@@: *"<Resource Record>"*
@@ -2275,19 +2275,19 @@ These options are part of the ``server:`` section.
     A wildcard that matches no files is not an error: the entry loads no
     trust anchors, and the condition is logged at operational verbosity.
 
-    Default: "" (no trusted keys file)
+    Default: ``""`` (no trusted keys file)
 
 
 @@UAHL@unbound.conf@trust-anchor-signaling@@: *<yes or no>*
     Send :rfc:`8145` key tag query after trust anchor priming.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@root-key-sentinel@@: *<yes or no>*
     Root key trust anchor sentinel.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@domain-insecure@@: *<domain name>*
@@ -2318,7 +2318,7 @@ These options are part of the ``server:`` section.
     The value -1 ignores the date altogether, useful for some special
     applications.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@val-sig-skew-min@@: *<seconds>*
@@ -2328,7 +2328,7 @@ These options are part of the ``server:`` section.
     Default is 3600 (1 hour) which allows for daylight savings differences.
     Lower this value for more strict checking of short lived signatures.
 
-    Default: 3600 (1 hour)
+    Default: ``3600`` (1 hour)
 
 
 @@UAHL@unbound.conf@val-sig-skew-max@@: *<seconds>*
@@ -2341,14 +2341,14 @@ These options are part of the ``server:`` section.
     Setting both min and max very high makes the validator check the signature
     timestamps less strictly.
 
-    Default: 86400 (24 hours)
+    Default: ``86400`` (24 hours)
 
 
 @@UAHL@unbound.conf@val-max-restart@@: *<number>*
     The maximum number the validator should restart validation with another
     authority in case of failed validation.
 
-    Default: 5
+    Default: ``5``
 
 
 @@UAHL@unbound.conf@val-bogus-ttl@@: *<seconds>*
@@ -2358,7 +2358,7 @@ These options are part of the ``server:`` section.
     The TTL from that data cannot be trusted, and this value is used instead.
     The time interval prevents repeated revalidation of bogus data.
 
-    Default: 60
+    Default: ``60``
 
 
 @@UAHL@unbound.conf@val-clean-additional@@: *<yes or no>*
@@ -2369,7 +2369,7 @@ These options are part of the ``server:`` section.
     Use this setting to protect the users that rely on this validator for
     authentication from potentially bad data in the additional section.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@val-log-level@@: *<number>*
@@ -2384,7 +2384,7 @@ These options are part of the ``server:`` section.
     At 2, not only the query that failed is printed but also the reason why
     Unbound thought it was wrong and which server sent the faulty data.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@val-permissive-mode@@: *<yes or no>*
@@ -2396,7 +2396,7 @@ These options are part of the ``server:`` section.
     For messages that are found to be secure the AD bit is set in replies.
     Also logging is performed as for full validation.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ignore-cd-flag@@: *<yes or no>*
@@ -2407,7 +2407,7 @@ These options are part of the ``server:`` section.
     validate DNSSEC themselves are the clients, and then Unbound provides them
     with DNSSEC protection.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@disable-edns-do@@: *<yes or no>*
@@ -2423,7 +2423,7 @@ These options are part of the ``server:`` section.
     implicitly turned off with a warning as to not break DNSSEC validation in
     Unbound.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@serve-expired@@: *<yes or no>*
@@ -2435,7 +2435,7 @@ These options are part of the ``server:`` section.
     :ref:`serve-expired-client-timeout<unbound.conf.serve-expired-client-timeout>`
     to resolve.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@serve-expired-ttl@@: *<seconds>*
@@ -2446,7 +2446,7 @@ These options are part of the ``server:`` section.
     A suggested value per RFC 8767 is between 86400 (1 day) and 259200 (3 days).
     The default is 86400.
 
-    Default: 86400
+    Default: ``86400``
 
 
 @@UAHL@unbound.conf@serve-expired-ttl-reset@@: *<yes or no>*
@@ -2456,7 +2456,7 @@ These options are part of the ``server:`` section.
     This makes sure that the expired records will be served as long as there
     are queries for it.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@serve-expired-reply-ttl@@: *<seconds>*
@@ -2471,7 +2471,7 @@ These options are part of the ``server:`` section.
     Records with lower original TTL than this value will use their original TTL
     for expired replies.
 
-    Default: 30
+    Default: ``30``
 
 
 @@UAHL@unbound.conf@serve-expired-client-timeout@@: *<msec>*
@@ -2483,7 +2483,7 @@ These options are part of the ``server:`` section.
     expired record immediately from the cache before attempting to refresh it
     via resolution.
 
-    Default: 1800
+    Default: ``1800``
 
 
 @@UAHL@unbound.conf@serve-original-ttl@@: *<yes or no>*
@@ -2505,7 +2505,7 @@ These options are part of the ``server:`` section.
         The values set using :ref:`cache-min-ttl<unbound.conf.cache-min-ttl>`
         and :ref:`cache-max-ttl<unbound.conf.cache-max-ttl>` are ignored.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@val-nsec3-keysize-iterations@@: <"list of values">
@@ -2522,7 +2522,7 @@ These options are part of the ``server:`` section.
         This table must be kept short; a very long list could cause slower
         operation.
 
-    Default: "1024 150 2048 150 4096 150"
+    Default: ``"1024 150 2048 150 4096 150"``
 
 
 @@UAHL@unbound.conf@zonemd-permissive-mode@@: *<yes or no>*
@@ -2531,7 +2531,7 @@ These options are part of the ``server:`` section.
     Useful for testing out if it works, or if the operator only wants to be
     notified of a problem without disrupting service.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@add-holddown@@: *<seconds>*
@@ -2540,7 +2540,7 @@ These options are part of the ``server:`` section.
     mechanism for :rfc:`5011` autotrust updates to add new trust anchors only
     after they have been visible for this time.
 
-    Default: 2592000 (30 days as per the RFC)
+    Default: ``2592000`` (30 days as per the RFC)
 
 
 @@UAHL@unbound.conf@del-holddown@@: *<seconds>*
@@ -2549,7 +2549,7 @@ These options are part of the ``server:`` section.
     mechanism for :rfc:`5011` autotrust updates to remove revoked trust anchors
     after they have been kept in the revoked list for this long.
 
-    Default: 2592000 (30 days as per the RFC)
+    Default: ``2592000`` (30 days as per the RFC)
 
 
 @@UAHL@unbound.conf@keep-missing@@: *<seconds>*
@@ -2562,14 +2562,14 @@ These options are part of the ``server:`` section.
     that perform regular (non-5011) rollovers.
     The value 0 does not remove missing anchors, as per the RFC.
 
-    Default: 31622400 (366 days)
+    Default: ``31622400`` (366 days)
 
 
 @@UAHL@unbound.conf@permit-small-holddown@@: *<yes or no>*
     Debug option that allows the autotrust 5011 rollover timers to assume very
     small values.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@key-cache-size@@: *<number>*
@@ -2577,7 +2577,7 @@ These options are part of the ``server:`` section.
     A plain number is in bytes, append 'k', 'm' or 'g' for kilobytes, megabytes
     or gigabytes (1024*1024 bytes in a megabyte).
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@key-cache-slabs@@: *<number>*
@@ -2596,7 +2596,7 @@ These options are part of the ``server:`` section.
     A plain number is in bytes, append 'k', 'm' or 'g' for kilobytes, megabytes
     or gigabytes (1024*1024 bytes in a megabyte).
 
-    Default: 1m
+    Default: ``1m``
 
 
 @@UAHL@unbound.conf@unblock-lan-zones@@: *<yes or no>*
@@ -2612,7 +2612,7 @@ These options are part of the ``server:`` section.
     (RFC compliance), this also stops potential data leakage about the local
     network to the upstream DNS servers.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@insecure-lan-zones@@: *<yes or no>*
@@ -2621,7 +2621,7 @@ These options are part of the ``server:`` section.
     This is usually required whenever
     :ref:`unblock-lan-zones<unbound.conf.unblock-lan-zones>` is used.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@local-zone@@: *<zone> <type>*
@@ -3173,7 +3173,7 @@ These options are part of the ``server:`` section.
 
     .. note:: Configured forwarders are excluded from ratelimiting.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf@ratelimit-size@@: *<memory size>*
@@ -3183,7 +3183,7 @@ These options are part of the ``server:`` section.
     The ratelimit structure is small, so this data structure likely does not
     need to be large.
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@ratelimit-slabs@@: *<number>*
@@ -3207,7 +3207,7 @@ These options are part of the ``server:`` section.
     enter the cache, whilst also mitigating the traffic flow by the factor
     given.
 
-    Default: 10
+    Default: ``10``
 
 
 @@UAHL@unbound.conf@ratelimit-backoff@@: *<yes or no>*
@@ -3221,7 +3221,7 @@ These options are part of the ``server:`` section.
     Useful to set :ref:`ratelimit<unbound.conf.ratelimit>` to a suspicious
     rate to aggressively limit unusually high traffic.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ratelimit-for-domain@@: *<domain> <number qps or 0>*
@@ -3260,7 +3260,7 @@ These options are part of the ``server:`` section.
     :ref:`ip-ratelimit-cookie<unbound.conf.ip-ratelimit-cookie>`
     can be used instead.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@ip-ratelimit-cookie@@: *<number or 0>*
@@ -3279,7 +3279,7 @@ These options are part of the ``server:`` section.
     If used, the value is suggested to be higher than
     :ref:`ip-ratelimit<unbound.conf.ip-ratelimit>` e.g., tenfold.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf@ip-ratelimit-size@@: *<memory size>*
@@ -3289,7 +3289,7 @@ These options are part of the ``server:`` section.
     The IP ratelimit structure is small, so this data structure likely does not
     need to be large.
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf@ip-ratelimit-slabs@@: *<number>*
@@ -3313,7 +3313,7 @@ These options are part of the ``server:`` section.
     enter the cache, whilst also mitigating the traffic flow by the factor
     given.
 
-    Default: 10
+    Default: ``10``
 
 
 @@UAHL@unbound.conf@ip-ratelimit-backoff@@: *<yes or no>*
@@ -3327,7 +3327,7 @@ These options are part of the ``server:`` section.
     Useful to set :ref:`ip-ratelimit<unbound.conf.ip-ratelimit>` to a
     suspicious rate to aggressively limit unusually high traffic.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@outbound-msg-retry@@: *<number>*
@@ -3337,7 +3337,7 @@ These options are part of the ``server:`` section.
     If a forward/stub zone is used, this is the number of retries per
     nameserver in the zone.
 
-    Default: 5
+    Default: ``5``
 
 
 @@UAHL@unbound.conf@max-sent-count@@: *<number>*
@@ -3346,7 +3346,7 @@ These options are part of the ``server:`` section.
     Results in SERVFAIL when reached.
     It resets on query restarts (e.g., CNAME) and referrals.
 
-    Default: 32
+    Default: ``32``
 
 
 @@UAHL@unbound.conf@max-query-restarts@@: *<number>*
@@ -3360,7 +3360,7 @@ These options are part of the ``server:`` section.
     Changing this value needs caution as it can allow long CNAME chains to be
     accepted, where Unbound needs to verify (resolve) each link individually.
 
-    Default: 11
+    Default: ``11``
 
 
 @@UAHL@unbound.conf@iter-scrub-ns@@: *<number>*
@@ -3368,7 +3368,7 @@ These options are part of the ``server:`` section.
     iterator scrubber.
     This protects the internals of the resolver from overly large NS sets.
 
-    Default: 20
+    Default: ``20``
 
 
 @@UAHL@unbound.conf@iter-scrub-cname@@: *<number>*
@@ -3378,7 +3378,7 @@ These options are part of the ``server:`` section.
     chains.
     Clips off the remainder of the reply packet at that point.
 
-    Default: 11
+    Default: ``11``
 
 
 @@UAHL@unbound.conf@iter-scrub-rrsig@@: *<number>*
@@ -3387,7 +3387,7 @@ These options are part of the ``server:`` section.
     This protects against an overly large number of RRSIGs.
     Clips off the remainder of the RRSIG list at that point.
 
-    Default: 8
+    Default: ``8``
 
 
 @@UAHL@unbound.conf@max-global-quota@@: *<number>*
@@ -3396,7 +3396,7 @@ These options are part of the ``server:`` section.
     It is not reset during the resolution.
     When it is exceeded the query is failed and the lookup process stops.
 
-    Default: 200
+    Default: ``200``
 
 
 @@UAHL@unbound.conf@iter-scrub-promiscuous@@: *<yes or no>*
@@ -3404,7 +3404,7 @@ These options are part of the ``server:`` section.
     This protects against poisonous contents, that could affect names in the
     same zone as a spoofed packet.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@val-validation-attempts@@: *<number>*
@@ -3414,7 +3414,7 @@ These options are part of the ``server:`` section.
     This counts attempts to validate RRSIGs.
     When it is exceeded, the query fails.
 
-    Default: 32
+    Default: ``32``
 
 
 @@UAHL@unbound.conf@val-hash-attempts@@: *<number>*
@@ -3424,7 +3424,7 @@ These options are part of the ``server:`` section.
     This counts DS hash attempts to match DNSKEYs.
     When it is exceeded, the query fails.
 
-    Default: 32
+    Default: ``32``
 
 
 @@UAHL@unbound.conf@iter-scrub-glue-count@@: *<number>*
@@ -3432,7 +3432,7 @@ These options are part of the ``server:`` section.
     This protects against too large numbers of additional section records.
     When it is exceeded, the remainder is removed from the message.
 
-    Default: 100
+    Default: ``100``
 
 
 @@UAHL@unbound.conf@delegpt-max-addr@@: *<number>*
@@ -3442,7 +3442,7 @@ These options are part of the ``server:`` section.
     That stops it from looping over them to find new glue, cache lookups,
     and sending queries there.
 
-    Default: 100
+    Default: ``100``
 
 
 @@UAHL@unbound.conf@delegpt-max-ns@@: *<number>*
@@ -3452,7 +3452,7 @@ These options are part of the ``server:`` section.
     That stops it from looping over that list to find names in cache,
     and making queries there.
 
-    Default: 20
+    Default: ``20``
 
 
 @@UAHL@unbound.conf@fast-server-permil@@: *<number>*
@@ -3468,7 +3468,7 @@ These options are part of the ``server:`` section.
     The :ref:`fast-server-num<unbound.conf.fast-server-num>` option can be
     used to specify the size of the fastest servers set.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf@fast-server-num@@: *<number>*
@@ -3477,14 +3477,14 @@ These options are part of the ``server:`` section.
     :ref:`fast-server-permil<unbound.conf.fast-server-permil>` option, that
     turns this on or off.
 
-    Default: 3
+    Default: ``3``
 
 
 @@UAHL@unbound.conf@answer-cookie@@: *<yes or no>*
     If enabled, Unbound will answer to requests containing DNS Cookies as
     specified in RFC 7873 and RFC 9018.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@cookie-secret@@: *"<128 bit hex string>"*
@@ -3516,7 +3516,7 @@ These options are part of the ``server:`` section.
     commands to the :doc:`unbound-control(8)</manpages/unbound-control>` tool.
     Please see that manpage on how to perform a safe cookie secret rollover.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf@edns-client-string@@: *<IP netblock> <string>*
@@ -3533,7 +3533,7 @@ These options are part of the ``server:`` section.
     A value from the 'Reserved for Local/Experimental' range (65001-65534)
     should be used.
 
-    Default: 65001
+    Default: ``65001``
 
 
 @@UAHL@unbound.conf@ede@@: *<yes or no>*
@@ -3547,7 +3547,7 @@ These options are part of the ``server:`` section.
     will also contain a descriptive text message about the reason for the
     failure.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ede-serve-expired@@: *<yes or no>*
@@ -3558,7 +3558,7 @@ These options are part of the ``server:`` section.
         :ref:`ede: yes<unbound.conf.ede>` needs to be set as well for this to
         work.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@dns-error-reporting@@: *<yes or no>*
@@ -3576,7 +3576,7 @@ These options are part of the ``server:`` section.
     :ref:`qname-minimisation<unbound.conf.qname-minimisation>` option is also
     enabled to increase privacy on the outgoing reports.
 
-    Default: no
+    Default: ``no``
 
 .. _unbound.conf.remote:
 
@@ -3599,7 +3599,7 @@ To setup the correct self-signed certificates use the
     The option is used to enable remote control.
     If turned off, the server does not listen for control commands.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.remote@control-interface@@: *<IP address or interface name[@port] or path>*
@@ -3631,7 +3631,7 @@ To setup the correct self-signed certificates use the
         If you change this and permissions have been dropped, you must restart
         the server for the change to take effect.
 
-    Default: 8953
+    Default: ``8953``
 
 
 @@UAHL@unbound.conf.remote@control-use-cert@@: *<yes or no>*
@@ -3640,7 +3640,7 @@ To setup the correct self-signed certificates use the
     disable the use of TLS by setting this option to "no".
     For local sockets, TLS is disabled and the value of this option is ignored.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf.remote@server-key-file@@: *<private key file>*
@@ -3650,7 +3650,7 @@ To setup the correct self-signed certificates use the
     This file is used by the Unbound server, but not by
     :doc:`unbound-control(8)</manpages/unbound-control>`.
 
-    Default: unbound_server.key
+    Default: ``unbound_server.key``
 
 
 @@UAHL@unbound.conf.remote@server-cert-file@@: *<certificate file.pem>*
@@ -3660,7 +3660,7 @@ To setup the correct self-signed certificates use the
     This file is used by the Unbound server, and also by
     :doc:`unbound-control(8)</manpages/unbound-control>`.
 
-    Default: unbound_server.pem
+    Default: ``unbound_server.pem``
 
 
 @@UAHL@unbound.conf.remote@control-key-file@@: *<private key file>*
@@ -3669,7 +3669,7 @@ To setup the correct self-signed certificates use the
     :doc:`unbound-control-setup(8)</manpages/unbound-control>` utility.
     This file is used by :doc:`unbound-control(8)</manpages/unbound-control>`.
 
-    Default: unbound_control.key
+    Default: ``unbound_control.key``
 
 
 @@UAHL@unbound.conf.remote@control-cert-file@@: *<certificate file.pem>*
@@ -3679,7 +3679,7 @@ To setup the correct self-signed certificates use the
     :doc:`unbound-control-setup(8)</manpages/unbound-control>` utility.
     This file is used by :doc:`unbound-control(8)</manpages/unbound-control>`.
 
-    Default: unbound_control.pem
+    Default: ``unbound_control.pem``
 
 .. _unbound.conf.stub:
 
@@ -3783,7 +3783,7 @@ The :ref:`local-zone: nodefault<unbound.conf.local-zone.type.nodefault>` (or
     Thus, if the hint list is slightly outdated, the resolver picks up a
     correct list online.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.stub@stub-first@@: *<yes or no>*
@@ -3794,13 +3794,13 @@ The :ref:`local-zone: nodefault<unbound.conf.local-zone.type.nodefault>` (or
     any, or end up to otherwise normal recursive resolution for that particular
     query.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.stub@stub-tls-upstream@@: *<yes or no>*
     Enabled or disable whether the queries to this stub use TLS for transport.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.stub@stub-ssl-upstream@@: *<yes or no>*
@@ -3812,14 +3812,14 @@ The :ref:`local-zone: nodefault<unbound.conf.local-zone.type.nodefault>` (or
     If it is set to "yes" then upstream queries use TCP only for transport
     regardless of global flag :ref:`tcp-upstream<unbound.conf.tcp-upstream>`.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.stub@stub-no-cache@@: *<yes or no>*
     If enabled, data inside the stub is not cached.
     This is useful when you want immediate changes to be visible.
 
-    Default: no
+    Default: ``no``
 
 .. _unbound.conf.forward:
 
@@ -3911,7 +3911,7 @@ cache).
     any, or end up to otherwise normal recursive resolution for that particular
     query.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.forward@forward-tls-upstream@@: *<yes or no>*
@@ -3922,7 +3922,7 @@ cache).
     :ref:`tls-win-cert<unbound.conf.tls-win-cert>` to load CA certs, otherwise
     the connections cannot be authenticated.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.forward@forward-ssl-upstream@@: *<yes or no>*
@@ -3934,14 +3934,14 @@ cache).
     If it is set to "yes" then upstream queries use TCP only for transport
     regardless of global flag :ref:`tcp-upstream<unbound.conf.tcp-upstream>`.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.forward@forward-no-cache@@: *<yes or no>*
     If enabled, data inside the forward is not cached.
     This is useful when you want immediate changes to be visible.
 
-    Default: no
+    Default: ``no``
 
 .. _unbound.conf.auth:
 
@@ -4082,7 +4082,7 @@ fallback activates to fetch from the upstream instead of the SERVFAIL.
     this zone when lookups fail.
     For example for DNSSEC validation failures.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.auth@for-downstream@@: *<yes or no>*
@@ -4099,7 +4099,7 @@ fallback activates to fetch from the upstream instead of the SERVFAIL.
     Unbound will DNSSEC validate the contents of the zone before serving the
     zone contents to clients and store validation results in the cache.
 
-    Default: yes
+    Default: ``yes``
 
 
 
@@ -4112,7 +4112,7 @@ fallback activates to fetch from the upstream instead of the SERVFAIL.
     Turn it on when you want Unbound to provide recursion for downstream
     clients, and use the zone data as a local copy to speed up lookups.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf.auth@zonemd-check@@: *<yes or no>*
@@ -4122,7 +4122,7 @@ fallback activates to fetch from the upstream instead of the SERVFAIL.
     comments from the zone file.
     When there is a DNSSEC chain of trust, DNSSEC signatures are checked too.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.auth@zonemd-reject-absence@@: *<yes or no>*
@@ -4143,7 +4143,7 @@ fallback activates to fetch from the upstream instead of the SERVFAIL.
     With the option enabled, the absence of a ZONEMD is always a failure, also
     for nonDNSSEC signed zones.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.auth@zonefile@@: *<filename>*
@@ -4163,7 +4163,7 @@ fallback activates to fetch from the upstream instead of the SERVFAIL.
     Only consider for untrusted/misbehaving primaries that could hog resources
     and bring down the resolver.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.auth@max-transfer-time@@: *<msec>*
@@ -4174,7 +4174,7 @@ fallback activates to fetch from the upstream instead of the SERVFAIL.
     Only consider for untrusted/misbehaving primaries that could hog resources
     and bring down the resolver.
 
-    Default: 0
+    Default: ``0``
 
 
 .. _unbound.conf.view:
@@ -4252,7 +4252,7 @@ view does not have the option specified.
     :ref:`local-data<unbound.conf.local-data>` if there is no match in the
     view specific options.
 
-    Default: no
+    Default: ``no``
 
 .. _unbound.conf.python:
 
@@ -4338,7 +4338,7 @@ The ``dns64`` module must be configured in the
     This sets the DNS64 prefix to use to synthesize AAAA records with.
     It must be /96 or shorter.
 
-    Default: 64:ff9b::/96
+    Default: ``64:ff9b::/96``
 
 
 @@UAHL@unbound.conf.dns64@dns64-synthall@@: *<yes or no>*
@@ -4347,7 +4347,7 @@ The ``dns64`` module must be configured in the
     If enabled, synthesize all AAAA records despite the presence of actual AAAA
     records.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dns64@dns64-ignore-aaaa@@: *<domain name>*
@@ -4371,7 +4371,7 @@ servers.
     Consider also enabling :ref:`prefer-ip6<unbound.conf.prefer-ip6>`
     to prefer native IPv6 connections to nameservers.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.nat64@nat64-prefix@@: *<IPv6 prefix>*
@@ -4389,7 +4389,7 @@ servers.
     for a cluster of machines that is IPv6-only and uses NAT64, but does
     not have internet access.
 
-    Default: 64:ff9b::/96 (same as :ref:`dns64-prefix<unbound.conf.dns64.dns64-prefix>`)
+    Default: ``64:ff9b::/96`` (same as :ref:`dns64-prefix<unbound.conf.dns64.dns64-prefix>`)
 
 .. _unbound.conf.dnscrypt:
 
@@ -4410,7 +4410,7 @@ https://github.com/cofyc/dnscrypt-wrapper/blob/master/README.md#usage
     Whether or not the dnscrypt config should be enabled.
     You may define configuration but not activate it.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnscrypt@dnscrypt-port@@: *<port number>*
@@ -4471,7 +4471,7 @@ https://github.com/cofyc/dnscrypt-wrapper/blob/master/README.md#usage
     queries using the same public key.
     It saves a substantial amount of CPU.
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf.dnscrypt@dnscrypt-shared-secret-cache-slabs@@: *<number>*
@@ -4491,7 +4491,7 @@ https://github.com/cofyc/dnscrypt-wrapper/blob/master/README.md#usage
     The nonce cache is used to prevent dnscrypt message replaying.
     Client nonce should be unique for any pair of client pk/server sk.
 
-    Default: 4m
+    Default: ``4m``
 
 
 @@UAHL@unbound.conf.dnscrypt@dnscrypt-nonce-cache-slabs@@: *<number>*
@@ -4582,38 +4582,39 @@ This module does not interact with the
     ECS record.
     And the lookup in the regular cache is skipped.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.ecs@max-client-subnet-ipv6@@: *<number>*
     Specifies the maximum prefix length of the client source address we are
     willing to expose to third parties for IPv6.
 
-    Default: 56
+    Default: ``56``
 
 
 @@UAHL@unbound.conf.ecs@max-client-subnet-ipv4@@: *<number>*
     Specifies the maximum prefix length of the client source address we are
     willing to expose to third parties for IPv4.
 
-    Default: 24
+    Default: ``24``
 
 
 @@UAHL@unbound.conf.ecs@min-client-subnet-ipv6@@: *<number>*
     Specifies the minimum prefix length of the IPv6 source mask we are willing
     to accept in queries.
     Shorter source masks result in REFUSED answers.
-    Source mask of 0 is always accepted.
+    Source mask of ``0`` is always accepted.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.ecs@min-client-subnet-ipv4@@: *<number>*
     Specifies the minimum prefix length of the IPv4 source mask we are willing
     to accept in queries.
     Shorter source masks result in REFUSED answers.
-    Source mask of 0 is always accepted.
-    Default: 0
+    Source mask of ``0`` is always accepted.
+
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.ecs@max-ecs-tree-size-ipv4@@: *<number>*
@@ -4621,7 +4622,7 @@ This module does not interact with the
     tree.
     This number applies for each qname/qclass/qtype tuple.
 
-    Default: 100
+    Default: ``100``
 
 
 @@UAHL@unbound.conf.ecs@max-ecs-tree-size-ipv6@@: *<number>*
@@ -4629,7 +4630,7 @@ This module does not interact with the
     tree.
     This number applies for each qname/qclass/qtype tuple.
 
-    Default: 100
+    Default: ``100``
 
 Opportunistic IPsec Support Module Options
 ------------------------------------------
@@ -4684,7 +4685,7 @@ answer given from cache is still relevant for opportunistic IPsec.
     This option facilitates turning on/off the module without
     restarting/reloading Unbound.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf@ipsecmod-hook@@: *<filename>*
@@ -4702,14 +4703,14 @@ answer given from cache is still relevant for opportunistic IPsec.
     Failing to do so Unbound will reply with SERVFAIL.
     The A/AAAA answer will also not be cached.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ipsecmod-max-ttl@@: *<seconds>*
     Time to live maximum for A/AAAA cached records after calling the external
     hook.
 
-    Default: 3600
+    Default: ``3600``
 
 
 @@UAHL@unbound.conf@ipsecmod-ignore-bogus@@: *<yes or no>*
@@ -4720,7 +4721,7 @@ answer given from cache is still relevant for opportunistic IPsec.
     query will be SERVFAIL.
     Mainly used for testing.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ipsecmod-allow@@: *<domain>*
@@ -4801,7 +4802,7 @@ The ``cachedb:`` section gives custom settings of the cache DB module.
     Depending on the build-time configuration, ``redis`` backend may also be
     used as described above.
 
-    Default: testframe
+    Default: ``testframe``
 
 
 @@UAHL@unbound.conf.cachedb@secret-seed@@: *"<secret string>"*
@@ -4812,7 +4813,7 @@ The ``cachedb:`` section gives custom settings of the cache DB module.
     If the backend database is shared by multiple Unbound instances, all
     instances must use the same secret seed.
 
-    Default: "default"
+    Default: ``"default"``
 
 
 @@UAHL@unbound.conf.cachedb@cachedb-no-store@@: *<yes or no>*
@@ -4820,7 +4821,7 @@ The ``cachedb:`` section gives custom settings of the cache DB module.
     This makes this instance not store dns messages in the backend.
     But if data is available it is retrieved.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.cachedb@cachedb-check-when-serve-expired@@: *<yes or no>*
@@ -4837,7 +4838,7 @@ The ``cachedb:`` section gives custom settings of the cache DB module.
     is enabled, the expired response is delayed until the timeout expires.
     Unless the lookup succeeds within the timeout.
 
-    Default: yes
+    Default: ``yes``
 
 The following ``cachedb:`` options are specific to the ``redis`` backend.
 
@@ -4848,27 +4849,27 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     to resolve the name of the server every time it establishes a connection to
     the server.
 
-    Default: 127.0.0.1
+    Default: ``127.0.0.1``
 
 
 @@UAHL@unbound.conf.cachedb@redis-server-port@@: *<port number>*
     The TCP port number of the Redis server.
 
-    Default: 6379
+    Default: ``6379``
 
 
 @@UAHL@unbound.conf.cachedb@redis-server-path@@: *<unix socket path>*
     The unix socket path to connect to the Redis server.
     Unix sockets may have better throughput than the IP address option.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf.cachedb@redis-server-password@@: *"<password>"*
     The Redis AUTH password to use for the Redis server.
     Only relevant if Redis is configured for client password authorisation.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf.cachedb@redis-timeout@@: *<msec>*
@@ -4877,7 +4878,7 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     Redis server does not have the requested data, and will try to re-establish
     a new connection later.
 
-    Default: 100
+    Default: ``100``
 
 
 @@UAHL@unbound.conf.cachedb@redis-command-timeout@@: *<msec>*
@@ -4886,7 +4887,7 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     :ref:`redis-timeout<unbound.conf.cachedb.redis-timeout>`
     value.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.cachedb@redis-connect-timeout@@: *<msec>*
@@ -4895,7 +4896,7 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     :ref:`redis-timeout<unbound.conf.cachedb.redis-timeout>`
     value.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.cachedb@redis-expire-records@@: *<yes or no>*
@@ -4910,7 +4911,7 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     .. note::
         Redis "SET ... EX" support is required for this option (Redis >= 2.6.12).
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.cachedb@redis-logical-db@@: *<logical database index>*
@@ -4923,7 +4924,7 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     The default database in Redis is 0 while other logical databases need to be
     explicitly SELECT'ed upon connecting.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.cachedb@redis-replica-server-host@@: *<server address or name>*
@@ -4938,27 +4939,27 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     the write commands will go to the
     :ref:`redis-server-host<unbound.conf.cachedb.redis-server-host>`.
 
-    Default: "" (disabled).
+    Default: ``""`` (disabled).
 
 
 @@UAHL@unbound.conf.cachedb@redis-replica-server-port@@: *<port number>*
     The TCP port number of the Redis replica server.
 
-    Default: 6379
+    Default: ``6379``
 
 
 @@UAHL@unbound.conf.cachedb@redis-replica-server-path@@: *<unix socket path>*
     The unix socket path to connect to the Redis replica server.
     Unix sockets may have better throughput than the IP address option.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf.cachedb@redis-replica-server-password@@: *"<password>"*
     The Redis AUTH password to use for the Redis server.
     Only relevant if Redis is configured for client password authorisation.
 
-    Default: "" (disabled)
+    Default: ``""`` (disabled)
 
 
 @@UAHL@unbound.conf.cachedb@redis-replica-timeout@@: *<msec>*
@@ -4968,7 +4969,7 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     Redis server does not have the requested data, and will try to re-establish
     a new connection later.
 
-    Default: 100
+    Default: ``100``
 
 
 @@UAHL@unbound.conf.cachedb@redis-replica-command-timeout@@: *<msec>*
@@ -4977,7 +4978,7 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     :ref:`redis-replica-timeout<unbound.conf.cachedb.redis-replica-timeout>`
     value.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.cachedb@redis-replica-connect-timeout@@: *<msec>*
@@ -4986,14 +4987,14 @@ The following ``cachedb:`` options are specific to the ``redis`` backend.
     :ref:`redis-replica-timeout<unbound.conf.cachedb.redis-replica-timeout>`
     value.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.cachedb@redis-replica-logical-db@@: *<logical database index>*
     Same as :ref:`redis-logical-db<unbound.conf.cachedb.redis-logical-db>` but
     for the Redis replica server.
 
-    Default: 0
+    Default: ``0``
 
 
 .. _unbound.conf.dnstap:
@@ -5018,27 +5019,27 @@ connects per-process to the destination.
     *dnstap-log-..-messages:* options is enabled it sends logs for those
     messages to the server.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-bidirectional@@: *<yes or no>*
     Use frame streams in bidirectional mode to transfer DNSTAP messages.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-socket-path@@: *<file name>*
     Sets the unix socket file name for connecting to the server that is
     listening on that socket.
 
-    Default: @DNSTAP_SOCKET_PATH@
+    Default: ``@DNSTAP_SOCKET_PATH@``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-ip@@: *<IPaddress[@port]>*
     If ``""``, the unix socket is used, if set with an IP address (IPv4 or
     IPv6) that address is used to connect to the server.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-tls@@: *<yes or no>*
@@ -5046,7 +5047,7 @@ connects per-process to the destination.
     :ref:`dnstap-ip<unbound.conf.dnstap.dnstap-ip>`.
     If set to no, TCP is used to connect to the server.
 
-    Default: yes
+    Default: ``yes``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-tls-server-name@@: *<name of TLS authentication>*
@@ -5054,7 +5055,7 @@ connects per-process to the destination.
     Used when :ref:`dnstap-tls: yes<unbound.conf.dnstap.dnstap-tls>` is set.
     If ``""`` it is ignored.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-tls-cert-bundle@@: *<file name of cert bundle>*
@@ -5062,44 +5063,44 @@ connects per-process to the destination.
     If ``""`` the server default cert bundle is used, or the windows cert
     bundle on windows.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-tls-client-key-file@@: *<file name>*
     The client key file for TLS client authentication.
     If ``""`` client authentication is not used.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-tls-client-cert-file@@: *<file name>*
     The client cert file for TLS client authentication.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-send-identity@@: *<yes or no>*
     If enabled, the server identity is included in the log messages.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-send-version@@: *<yes or no>*
     If enabled, the server version if included in the log messages.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-identity@@: *<string>*
     The identity to send with messages, if ``""`` the hostname is used.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-version@@: *<string>*
     The version to send with messages, if ``""`` the package version is used.
 
-    Default: ""
+    Default: ``""``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-sample-rate@@: *<number>*
@@ -5110,47 +5111,47 @@ connects per-process to the destination.
     For example 10 would spend only 1/10th time on logging, and 100 would only
     spend a hundredth of the time on logging.
 
-    Default: 0 (disabled)
+    Default: ``0`` (disabled)
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-log-resolver-query-messages@@: *<yes or no>*
     Enable to log resolver query messages.
     These are messages from Unbound to upstream servers.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-log-resolver-response-messages@@: *<yes or no>*
     Enable to log resolver response messages.
     These are replies from upstream servers to Unbound.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-log-client-query-messages@@: *<yes or no>*
     Enable to log client query messages.
     These are client queries to Unbound.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-log-client-response-messages@@: *<yes or no>*
     Enable to log client response messages.
     These are responses from Unbound to clients.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-log-forwarder-query-messages@@: *<yes or no>*
     Enable to log forwarder query messages.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.dnstap@dnstap-log-forwarder-response-messages@@: *<yes or no>*
     Enable to log forwarder response messages.
 
-    Default: no
+    Default: ``no``
 
 .. _unbound.conf.rpz:
 
@@ -5325,7 +5326,7 @@ answer queries with that content.
 @@UAHL@unbound.conf.rpz@rpz-log@@: *<yes or no>*
     Log all applied RPZ actions for this RPZ zone.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.rpz@rpz-log-name@@: *<name>*
@@ -5338,7 +5339,7 @@ answer queries with that content.
     This allows certain clients, like dnsmasq, to infer that the domain is
     externally blocked.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.rpz@for-downstream@@: *<yes or no>*
@@ -5347,7 +5348,7 @@ answer queries with that content.
     This is useful for monitoring scripts, that can then access the SOA
     information to check if the RPZ information is up to date.
 
-    Default: no
+    Default: ``no``
 
 
 @@UAHL@unbound.conf.rpz@tags@@: *"<list of tags>"*
@@ -5373,7 +5374,7 @@ answer queries with that content.
     Only consider for untrusted/misbehaving primaries that could hog resources
     and bring down the resolver.
 
-    Default: 0
+    Default: ``0``
 
 
 @@UAHL@unbound.conf.rpz@max-transfer-time@@: *<msec>*
@@ -5384,7 +5385,7 @@ answer queries with that content.
     Only consider for untrusted/misbehaving primaries that could hog resources
     and bring down the resolver.
 
-    Default: 0
+    Default: ``0``
 
 
 Memory Control Example
