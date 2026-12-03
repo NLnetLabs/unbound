@@ -481,6 +481,11 @@ AC_CHECK_PROG(doxygen, doxygen, doxygen)
 AC_CHECK_TOOL(STRIP, strip)
 ACX_LIBTOOL_C_ONLY
 
+# Use the RFC 3542 IPv6 socket API on Darwin.
+case "$host_os" in
+	darwin*) CPPFLAGS="$CPPFLAGS -D__APPLE_USE_RFC_3542=1" ;;
+esac
+
 # pkg-config is only needed for these options, do not require it otherwise
 if test "$enable_systemd" = "yes" -o "$enable_dnstap" = "yes" -o "$with_pyunbound" = "yes" -o "$with_pythonmod" = "yes"; then
 PKG_PROG_PKG_CONFIG

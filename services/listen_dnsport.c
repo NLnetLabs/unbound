@@ -1342,6 +1342,12 @@ ports_create_if(const char* ifname, int do_auto, int do_udp, int do_tcp,
 	if((is_ssl || is_https) && !is_doq) do_udp = do_auto = 0;
 	if((is_doq) && !(is_https || is_ssl)) do_tcp = 0;
 
+#if defined(__APPLE__) && defined(IPV6_RECVPKTINFO)
+	/* Use packet info for IPv6 UDP replies from explicit Darwin listeners. */
+	if(do_udp && hints->ai_family == AF_INET6 && !is_doq && !is_dnscrypt)
+		do_auto = 1;
+#endif
+
 	if(do_auto) {
 		enum listen_type auto_port_type;
 		ub_sock = calloc(1, sizeof(struct unbound_socket));

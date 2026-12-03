@@ -15763,6 +15763,11 @@ CC=$lt_save_CC
 
 
 
+# Use the RFC 3542 IPv6 socket API on Darwin.
+case "$host_os" in
+	darwin*) CPPFLAGS="$CPPFLAGS -D__APPLE_USE_RFC_3542=1" ;;
+esac
+
 # pkg-config is only needed for these options, do not require it otherwise
 if test "$enable_systemd" = "yes" -o "$enable_dnstap" = "yes" -o "$with_pyunbound" = "yes" -o "$with_pythonmod" = "yes"; then
 
