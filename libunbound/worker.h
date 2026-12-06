@@ -67,6 +67,8 @@ struct query_info;
  * @param ssl_upstream: use SSL for upstream queries.
  * @param tls_auth_name: if ssl_upstream, use this name with TLS
  * 	authentication.
+ * @param https_path: if not NULL, use DNS-over-HTTPS (RFC 8484) with
+ *	this URI path; tls_auth_name is then the HTTP host name.
  * @param q: which query state to reactivate upon return.
  * @param was_ratelimited: it will signal back if the query failed to pass the
  *	ratelimit check.
@@ -80,7 +82,7 @@ struct outbound_entry* libworker_send_query(struct query_info* qinfo,
 	int check_ratelimit,
 	struct sockaddr_storage* addr, socklen_t addrlen, uint8_t* zone,
 	size_t zonelen, int tcp_upstream, int ssl_upstream, char* tls_auth_name,
-	struct module_qstate* q, int* was_ratelimited,
+	char* https_path, struct module_qstate* q, int* was_ratelimited,
 	int* ratelimit_incremented);
 
 /** process incoming serviced query replies from the network */
@@ -126,6 +128,8 @@ void worker_sighandler(int sig, void* arg);
  * @param ssl_upstream: use SSL for upstream queries.
  * @param tls_auth_name: if ssl_upstream, use this name with TLS
  * 	authentication.
+ * @param https_path: if not NULL, use DNS-over-HTTPS (RFC 8484) with
+ *	this URI path; tls_auth_name is then the HTTP host name.
  * @param q: which query state to reactivate upon return.
  * @param was_ratelimited: it will signal back if the query failed to pass the
  *	ratelimit check.
@@ -139,7 +143,7 @@ struct outbound_entry* worker_send_query(struct query_info* qinfo,
 	int check_ratelimit,
 	struct sockaddr_storage* addr, socklen_t addrlen, uint8_t* zone,
 	size_t zonelen, int tcp_upstream, int ssl_upstream, char* tls_auth_name,
-	struct module_qstate* q, int* was_ratelimited,
+	char* https_path, struct module_qstate* q, int* was_ratelimited,
 	int* ratelimit_incremented);
 
 /** 

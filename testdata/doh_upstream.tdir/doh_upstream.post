@@ -1,0 +1,36 @@
+# #-- doh_upstream.post --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# source the test var file when it's there
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+#
+# do your teardown here
+. ../common.sh
+if test -n "$UNBOUND_PID" && kill -0 $UNBOUND_PID 2>/dev/null; then
+	kill_pid $UNBOUND_PID
+fi
+if test -f unbound_ff.pid && kill -0 `cat unbound_ff.pid` 2>/dev/null; then
+	kill_pid `cat unbound_ff.pid`
+fi
+if test -f h2srv.pid && kill -0 `cat h2srv.pid` 2>/dev/null; then
+	kill_pid `cat h2srv.pid`
+fi
+if test -n "$RESPONDER_PID"; then
+	kill_pid $RESPONDER_PID
+fi
+if test -f unbound.log; then
+	echo ">>> unbound log"
+	cat unbound.log
+fi
+if test -f unbound_ff.log; then
+	echo ">>> unbound_ff log"
+	cat unbound_ff.log
+fi
+if test -f h2srv.log; then
+	echo ">>> h2srv log"
+	cat h2srv.log
+fi
+if test -f responder.log; then
+	echo ">>> responder log"
+	cat responder.log
+fi

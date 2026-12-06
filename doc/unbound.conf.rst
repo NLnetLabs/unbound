@@ -952,6 +952,31 @@ These options are part of the ``server:`` section.
     Default: ``3000`` (3 seconds)
 
 
+@@UAHL@unbound.conf@https-upstream-connect-timeout@@: *<number>*
+    Timeout in milliseconds for the TCP connect and the TLS handshake of a
+    DNS-over-HTTPS query to a forwarder with
+    :ref:`forward-https-upstream<unbound.conf.forward.forward-https-upstream>`.
+    On HTTP/2 it also covers the server's SETTINGS frame, which the server
+    sends first; a connection without it in time is closed and its queries
+    fail.
+    The whole query, including the time it waits for a free connection, has
+    a separate deadline: the server's retransmit timeout, at least
+    :ref:`tcp-auth-query-timeout<unbound.conf.tcp-auth-query-timeout>` for
+    unknown servers and at most twice that value.
+
+    Default: ``1500`` (1.5 seconds)
+
+
+@@UAHL@unbound.conf@https-upstream-idle-timeout@@: *<number>*
+    Timeout in milliseconds after which an HTTP/2 connection to a forwarder
+    with
+    :ref:`forward-https-upstream<unbound.conf.forward.forward-https-upstream>`
+    is closed when it has no queries.
+    A new query then opens a new connection.
+
+    Default: ``30000`` (30 seconds)
+
+
 @@UAHL@unbound.conf@edns-tcp-keepalive@@: *<yes or no>*
     Enable or disable EDNS TCP Keepalive.
 
@@ -3935,6 +3960,46 @@ cache).
     regardless of global flag :ref:`tcp-upstream<unbound.conf.tcp-upstream>`.
 
     Default: ``no``
+
+
+@@UAHL@unbound.conf.forward@forward-https-upstream@@: *<yes or no>*
+    Send the queries to this forwarder with DNS-over-HTTPS (RFC 8484), as a
+    POST of the DNS message over TLS.
+    The connection offers the ALPN protocols ``h2`` and ``http/1.1``; over
+    HTTP/2 the queries to a server share one connection per thread, over
+    HTTP/1.1 every query has its own connection.
+    HTTP/2 needs a build with libnghttp2 (``--with-libnghttp2``) and an SSL
+    library with ALPN support; without them every query uses HTTP/1.1 and a
+    warning is logged at startup.
+    Every :ref:`forward-addr<unbound.conf.forward.forward-addr>` must have a
+    ``'#'`` authentication name, for example
+    ``1.1.1.1#cloudflare-dns.com``; it is used for the certificate check, as
+    the HTTP Host and, unless
+    :ref:`tls-use-sni<unbound.conf.tls-use-sni>` is ``no``, for SNI.
+    Without ``'@'`` the port is 443.
+    A :ref:`tls-cert-bundle<unbound.conf.tls-cert-bundle>` or
+    :ref:`tls-system-cert<unbound.conf.tls-system-cert>` is required, and an
+    SSL library with host name verification.
+    It cannot be combined with
+    :ref:`forward-tls-upstream<unbound.conf.forward.forward-tls-upstream>`,
+    :ref:`forward-tcp-upstream<unbound.conf.forward.forward-tcp-upstream>` or
+    :ref:`forward-host<unbound.conf.forward.forward-host>`.
+    It is only available for forward zones in the configuration file, not
+    for stub zones and not with ``unbound-control forward_add``.
+    There is no fallback to DNS-over-TLS or plain DNS to the forwarders.
+    The connections are a pool of up to
+    :ref:`outgoing-num-tcp<unbound.conf.outgoing-num-tcp>` per thread, in
+    addition to the ones for TCP and TLS.
+
+    Default: ``no``
+
+
+@@UAHL@unbound.conf.forward@forward-https-path@@: *<path>*
+    The URI path for DNS-over-HTTPS queries to this forwarder, see
+    :ref:`forward-https-upstream<unbound.conf.forward.forward-https-upstream>`.
+    It must start with ``'/'`` and cannot contain spaces.
+
+    Default: ``/dns-query``
 
 
 @@UAHL@unbound.conf.forward@forward-no-cache@@: *<yes or no>*

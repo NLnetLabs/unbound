@@ -35,6 +35,13 @@ else
 	with_dnscrypt=0
 fi
 
+# detect DNS-over-HTTPS upstream support: SSL with host name verification
+if grep "define HAVE_SSL " ../../config.h >/dev/null && grep "define HAVE_SSL_SET1_DNSNAME\|define HAVE_SSL_SET1_HOST\|define HAVE_X509_VERIFY_PARAM_SET1_HOST" ../../config.h >/dev/null; then
+	with_https_upstream=1
+else
+	with_https_upstream=0
+fi
+
 # test check of config files.
 for f in bad.*; do
 	echo
@@ -57,6 +64,10 @@ done
 for f in good.*; do
 	echo
 	echo $PRE/unbound-checkconf $f
+	if test $f = "good.https-upstream" -a $with_https_upstream -eq 0; then
+		echo "skipped; no DNS-over-HTTPS upstream support"
+		continue
+	fi
 	$PRE/unbound-checkconf $f
 	if test $? != 0; then
 		echo "exit code case $f wrong"

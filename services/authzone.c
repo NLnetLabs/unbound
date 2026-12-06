@@ -5775,7 +5775,8 @@ xfr_transfer_init_fetch(struct auth_xfer* xfr, struct module_env* env)
 		addrlen = xfr->task_transfer->scan_addr->addrlen;
 		memmove(&addr, &xfr->task_transfer->scan_addr->addr, addrlen);
 	} else {
-		if(!authextstrtoaddr(master->host, &addr, &addrlen, &auth_name)) {
+		if(!authextstrtoaddr(master->host, &addr, &addrlen, &auth_name,
+			UNBOUND_DNS_OVER_TLS_PORT)) {
 			/* the ones that are not in addr format are supposed
 			 * to be looked up.  The lookup has failed however,
 			 * so skip them */
@@ -6788,7 +6789,8 @@ xfr_probe_send_probe(struct auth_xfer* xfr, struct module_env* env,
 		addrlen = xfr->task_probe->scan_addr->addrlen;
 		memmove(&addr, &xfr->task_probe->scan_addr->addr, addrlen);
 	} else {
-		if(!authextstrtoaddr(master->host, &addr, &addrlen, &auth_name)) {
+		if(!authextstrtoaddr(master->host, &addr, &addrlen, &auth_name,
+			UNBOUND_DNS_OVER_TLS_PORT)) {
 			/* the ones that are not in addr format are supposed
 			 * to be looked up.  The lookup has failed however,
 			 * so skip them */

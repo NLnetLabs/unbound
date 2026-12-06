@@ -1,0 +1,11 @@
+server:
+	chroot: ""
+	username: ""
+	directory: ""
+	pidfile: ""
+	tls-cert-bundle: "04-checkconf.test"
+forward-zone:
+	name: "."
+	forward-https-upstream: yes
+	forward-tls-upstream: yes
+	forward-addr: 192.0.2.1#dns.example

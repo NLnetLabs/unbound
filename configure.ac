@@ -1089,7 +1089,7 @@ AC_CHECK_FUNCS([OPENSSL_config EVP_sha1 EVP_sha256 EVP_sha512 FIPS_mode EVP_defa
 # these check_funcs need -lssl
 BAKLIBS="$LIBS"
 LIBS="-lssl $LIBS"
-AC_CHECK_FUNCS([OPENSSL_init_ssl SSL_CTX_set_security_level SSL_set1_host SSL_get0_peername SSL_set1_dnsname X509_get_key_usage ASN1_STRING_get0_data X509_VERIFY_PARAM_set1_host SSL_CTX_set_ciphersuites SSL_CTX_set_tlsext_ticket_key_evp_cb SSL_CTX_set_alpn_select_cb SSL_get0_alpn_selected SSL_CTX_set_alpn_protos SSL_get1_peer_certificate])
+AC_CHECK_FUNCS([OPENSSL_init_ssl SSL_CTX_set_security_level SSL_set1_host SSL_get0_peername SSL_set1_dnsname X509_get_key_usage ASN1_STRING_get0_data X509_VERIFY_PARAM_set1_host SSL_CTX_set_ciphersuites SSL_CTX_set_tlsext_ticket_key_evp_cb SSL_CTX_set_alpn_select_cb SSL_get0_alpn_selected SSL_CTX_set_alpn_protos SSL_set_alpn_protos SSL_get1_peer_certificate])
 AC_CHECK_FUNCS([X509_NAME_get_text_by_NID])
 if test $ac_cv_func_X509_NAME_get_text_by_NID = yes; then
 	ACX_FUNC_DEPRECATED([X509_NAME_get_text_by_NID], [
@@ -1677,6 +1677,15 @@ if test x_$withval = x_yes -o x_$withval != x_no; then
     AC_CHECK_DECLS([nghttp2_session_server_new], [], [], [AC_INCLUDES_DEFAULT
     #include <nghttp2/nghttp2.h>
     ])
+    dnl the nghttp2_ssize API (mem_recv2, submit_request2, ...) of newer
+    dnl nghttp2; without it the DoH upstream client uses the ssize_t API.
+    AC_CHECK_DECLS([nghttp2_session_mem_recv2], [], [], [AC_INCLUDES_DEFAULT
+    #include <nghttp2/nghttp2.h>
+    ])
+    dnl HTTP/2 for DNS-over-HTTPS upstreams needs a per-SSL ALPN offer
+    if test "x$ac_cv_func_SSL_set_alpn_protos" = xyes -a "x$ac_cv_func_SSL_get0_alpn_selected" = xyes; then
+	AC_DEFINE([USE_DOH_UPSTREAM_H2], [1], [Define this to use HTTP/2 for DNS-over-HTTPS upstreams (forward-https-upstream).])
+    fi
 fi
 
 # ngtcp2

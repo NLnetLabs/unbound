@@ -67,6 +67,24 @@
 #ifdef HAVE_X509_VERIFY_PARAM_SET1_HOST
 #include <openssl/x509v3.h>
 #endif
+#ifdef USE_DOH_UPSTREAM_H2
+#include <openssl/err.h>
+#include <nghttp2/nghttp2.h>
+/* nghttp2 without the nghttp2_ssize API (added in 1.60): use the ssize_t
+ * API, as the server code in util/netevent.c does; the newer one is kept
+ * where it exists, since nghttp2 deprecates the old one. */
+#if !defined(HAVE_DECL_NGHTTP2_SESSION_MEM_RECV2) || \
+	!HAVE_DECL_NGHTTP2_SESSION_MEM_RECV2
+typedef ssize_t nghttp2_ssize;
+#define nghttp2_data_provider2 nghttp2_data_provider
+#define nghttp2_session_mem_recv2 nghttp2_session_mem_recv
+#define nghttp2_session_mem_send2 nghttp2_session_mem_send
+#define nghttp2_submit_request2 nghttp2_submit_request
+#endif
+#ifdef USE_WINSOCK
+#include "util/ub_event.h"
+#endif
+#endif
 
 #ifdef HAVE_NETDB_H
 #include <netdb.h>
@@ -100,6 +118,48 @@ static int serviced_tcp_send(struct serviced_query* sq, sldns_buffer* buff);
 static void serviced_callbacks(struct serviced_query* sq, int error,
 	struct comm_point* c, struct comm_reply* rep);
 
+/** Send serviced query over DNS-over-HTTPS, return false on initial
+ * failure */
+static int serviced_doh_send(struct serviced_query* sq, sldns_buffer* buff);
+
+/** Close and free a DNS-over-HTTPS query (it must be detached from its
+ * serviced query), and start waiting queries if a slot frees up */
+static void doh_query_delete(struct doh_query* doh);
+
+/** Close and free every DNS-over-HTTPS query, for teardown */
+static void doh_pool_delete(struct outside_network* outnet);
+
+/** Unlink a DNS-over-HTTPS query from the done list */
+static void doh_done_unlink(struct outside_network* outnet,
+	struct doh_query* doh);
+
+/** Start a DNS-over-HTTPS query on HTTP/2 or HTTP/1.1, or let it wait */
+static int doh_dispatch(struct doh_query* doh, int from_wait);
+
+/** True if a waiting DNS-over-HTTPS query can start now */
+static int doh_can_start(struct outside_network* outnet,
+	struct doh_query* doh);
+
+#ifdef USE_DOH_UPSTREAM_H2
+/** Unlink a DNS-over-HTTPS query from its HTTP/2 connection */
+static void doh_h2_detach(struct doh_query* doh, int rst);
+/** Do the I/O of an HTTP/2 DNS-over-HTTPS connection */
+static void doh_h2_pump(struct doh_h2_conn* hc);
+/** The HTTP/2 connection is dead, fail its queries */
+static void doh_h2_kill(struct doh_h2_conn* hc, int error);
+/** Send a PING to see if the HTTP/2 connection is alive */
+static void doh_h2_ping(struct doh_h2_conn* hc);
+/** Free an HTTP/2 DNS-over-HTTPS connection */
+static void doh_h2_conn_free(struct doh_h2_conn* hc);
+/** Memory of the HTTP/2 DNS-over-HTTPS connections */
+static size_t doh_h2_get_mem(struct outside_network* outnet);
+/** Free an h1-only entry */
+static void doh_h1_only_node_del(rbnode_type* node, void* arg);
+/** Log a message about an HTTP/2 DNS-over-HTTPS connection */
+static void doh_h2_log(enum verbosity_value v, struct doh_h2_conn* hc,
+	const char* msg);
+#endif
+
 int 
 pending_cmp(const void* key1, const void* key2)
 {
@@ -113,12 +173,39 @@ pending_cmp(const void* key1, const void* key2)
 	return sockaddr_cmp(&p1->addr, p1->addrlen, &p2->addr, p2->addrlen);
 }
 
+/** transport of a serviced query, for serviced_cmp: 3 for DNS-over-HTTPS,
+ * 2 for DNS-over-TLS, 1 for TCP, 0 for UDP (with TCP fallback) */
+static int
+serviced_transport(struct serviced_query* sq)
+{
+	if(sq->https_path)
+		return 3;
+	if(sq->ssl_upstream)
+		return 2;
+	if(sq->tcp_upstream)
+		return 1;
+	return 0;
+}
+
+/** compare two strings that may be NULL, NULL sorts first */
+static int
+str_cmp_null(const char* a, const char* b)
+{
+	if(!a && !b)
+		return 0;
+	if(!a)
+		return -1;
+	if(!b)
+		return 1;
+	return strcmp(a, b);
+}
+
 int 
 serviced_cmp(const void* key1, const void* key2)
 {
 	struct serviced_query* q1 = (struct serviced_query*)key1;
 	struct serviced_query* q2 = (struct serviced_query*)key2;
-	int r;
+	int r, t1, t2;
 	if(q1->qbuflen < q2->qbuflen)
 		return -1;
 	if(q1->qbuflen > q2->qbuflen)
@@ -139,7 +226,24 @@ serviced_cmp(const void* key1, const void* key2)
 		return r;
 	if((r = edns_opt_list_compare(q1->opt_list, q2->opt_list)) != 0)
 		return r;
-	return sockaddr_cmp(&q1->addr, q1->addrlen, &q2->addr, q2->addrlen);
+	if((r = sockaddr_cmp(&q1->addr, q1->addrlen, &q2->addr,
+		q2->addrlen)) != 0)
+		return r;
+	/* Queries to the same ip:port over a different transport, or with
+	 * a different TLS authentication name or DoH path, are different
+	 * queries; do not let them share one serviced query. */
+	t1 = serviced_transport(q1);
+	t2 = serviced_transport(q2);
+	if(t1 != t2)
+		return (t1 < t2)?-1:1;
+	if(t1 >= 2) {
+		if((r = str_cmp_null(q1->tls_auth_name, q2->tls_auth_name))
+			!= 0)
+			return r;
+		if((r = str_cmp_null(q1->https_path, q2->https_path)) != 0)
+			return r;
+	}
+	return 0;
 }
 
 /** compare if the reuse element has the same address, port and same ssl-is
@@ -214,41 +318,45 @@ waiting_tcp_delete(struct waiting_tcp* w)
 	free(w);
 }
 
-/** 
+/**
  * Pick random outgoing-interface of that family, and bind it.
  * port set to 0 so OS picks a port number for us.
  * if it is the ANY address, do not bind.
- * @param pend: pending tcp structure, for storing the local address choice.
- * @param w: tcp structure with destination address.
+ * @param outnet: outside network with the outgoing interfaces.
+ * @param addr: destination address.
+ * @param addrlen: length of addr.
  * @param s: socket fd.
+ * @param pick: returns the chosen interface.
  * @return false on error, socket closed.
  */
 static int
-pick_outgoing_tcp(struct pending_tcp* pend, struct waiting_tcp* w, int s)
+outnet_bind_outgoing_tcp(struct outside_network* outnet,
+	struct sockaddr_storage* addr, socklen_t addrlen, int s,
+	struct port_if** pick)
 {
 	struct port_if* pi = NULL;
 	int num;
-	pend->pi = NULL;
+	*pick = NULL;
 #ifdef INET6
-	if(addr_is_ip6(&w->addr, w->addrlen))
-		num = w->outnet->num_ip6;
+	if(addr_is_ip6(addr, addrlen))
+		num = outnet->num_ip6;
 	else
 #endif
-		num = w->outnet->num_ip4;
+		num = outnet->num_ip4;
 	if(num == 0) {
 		log_err("no TCP outgoing interfaces of family");
-		log_addr(VERB_OPS, "for addr", &w->addr, w->addrlen);
+		log_addr(VERB_OPS, "for addr", addr, addrlen);
 		sock_close(s);
 		return 0;
 	}
 #ifdef INET6
-	if(addr_is_ip6(&w->addr, w->addrlen))
-		pi = &w->outnet->ip6_ifs[ub_random_max(w->outnet->rnd, num)];
+	if(addr_is_ip6(addr, addrlen))
+		pi = &outnet->ip6_ifs[ub_random_max(outnet->rnd, num)];
 	else
 #endif
-		pi = &w->outnet->ip4_ifs[ub_random_max(w->outnet->rnd, num)];
+		pi = &outnet->ip4_ifs[ub_random_max(outnet->rnd, num)];
 	log_assert(pi);
-	pend->pi = pi;
+	*pick = pi;
 	if(addr_is_any(&pi->addr, pi->addrlen)) {
 		/* binding to the ANY interface is for listening sockets */
 		return 1;
@@ -271,6 +379,20 @@ pick_outgoing_tcp(struct pending_tcp* pend, struct waiting_tcp* w, int s)
 	}
 	log_addr(VERB_ALGO, "tcp bound to src", &pi->addr, pi->addrlen);
 	return 1;
+}
+
+/**
+ * Pick random outgoing-interface of that family, and bind it.
+ * @param pend: pending tcp structure, for storing the local address choice.
+ * @param w: tcp structure with destination address.
+ * @param s: socket fd.
+ * @return false on error, socket closed.
+ */
+static int
+pick_outgoing_tcp(struct pending_tcp* pend, struct waiting_tcp* w, int s)
+{
+	return outnet_bind_outgoing_tcp(w->outnet, &w->addr, w->addrlen, s,
+		&pend->pi);
 }
 
 /** get TCP file descriptor for address, returns -1 on failure,
@@ -1792,6 +1914,9 @@ outside_network_create(struct comm_base *base, size_t bufsize,
 	outnet->max_reuse_tcp_queries = max_reuse_tcp_queries;
 	outnet->tcp_reuse_timeout= tcp_reuse_timeout;
 	outnet->tcp_auth_query_timeout = tcp_auth_query_timeout;
+	/* set from the config by the caller, see worker_init */
+	outnet->https_upstream_connect_timeout = 1500;
+	outnet->https_upstream_idle_timeout = 30000;
 	outnet->num_tcp_outgoing = 0;
 	outnet->num_udp_outgoing = 0;
 	outnet->infra = infra;
@@ -1859,6 +1984,14 @@ outside_network_create(struct comm_base *base, size_t bufsize,
 	if(	!(outnet->udp_buff = sldns_buffer_new(bufsize)) ||
 		!(outnet->pending = rbtree_create(pending_cmp)) ||
 		!(outnet->serviced = rbtree_create(serviced_cmp)) ||
+		!(outnet->doh_start_timer = comm_timer_create(base,
+			doh_start_timer_cb, outnet)) ||
+		!(outnet->doh_done_timer = comm_timer_create(base,
+			doh_done_timer_cb, outnet)) ||
+		!(outnet->doh_h2_pool = rbtree_create(doh_h2_key_cmp)) ||
+		!(outnet->doh_h1_only = rbtree_create(doh_h2_key_cmp)) ||
+		!(outnet->doh_carrier = (struct comm_point*)calloc(1,
+			sizeof(struct comm_point))) ||
 		!create_pending_tcp(outnet, bufsize)) {
 		log_err("malloc failed");
 		outside_network_delete(outnet);
@@ -1866,6 +1999,11 @@ outside_network_create(struct comm_base *base, size_t bufsize,
 	}
 	rbtree_init(&outnet->tcp_reuse, reuse_cmp);
 	outnet->tcp_reuse_max = num_tcp;
+	/* HTTP/2 DoH answers reach the callbacks in this buffer, as the
+	 * HTTP/1.1 ones do in the http comm point's buffer */
+	outnet->doh_carrier->fd = -1;
+	outnet->doh_carrier->type = comm_tcp;
+	outnet->doh_carrier->buffer = outnet->udp_buff;
 
 	/* allocate commpoints */
 	for(k=0; k<num_ports; k++) {
@@ -1956,6 +2094,9 @@ outside_network_quit_prepare(struct outside_network* outnet)
 		return;
 	/* prevent queued items from being sent */
 	outnet->want_to_quit = 1; 
+	/* close DNS-over-HTTPS connections and drop waiting DoH queries;
+	 * their serviced queries are freed later without serviced_delete */
+	doh_pool_delete(outnet);
 }
 
 void 
@@ -1964,6 +2105,18 @@ outside_network_delete(struct outside_network* outnet)
 	if(!outnet)
 		return;
 	outnet->want_to_quit = 1;
+	/* Before the serviced tree is freed: serviced_node_del frees each
+	 * sq directly, never through serviced_delete, so a live doh_query
+	 * would keep a dangling sq, an open fd and armed timers. */
+	doh_pool_delete(outnet);
+	if(outnet->doh_start_timer)
+		comm_timer_delete(outnet->doh_start_timer);
+	if(outnet->doh_done_timer)
+		comm_timer_delete(outnet->doh_done_timer);
+	/* doh_pool_delete has emptied the trees */
+	free(outnet->doh_h2_pool);
+	free(outnet->doh_h1_only);
+	free(outnet->doh_carrier);
 	/* check every element, since we can be called on malloc error */
 	if(outnet->pending) {
 		/* free pending elements, but do no unlink from tree. */
@@ -2702,10 +2855,16 @@ serviced_gen_query(sldns_buffer* buff, uint8_t* qname, size_t qnamelen,
 static struct serviced_query*
 lookup_serviced(struct outside_network* outnet, sldns_buffer* buff, int dnssec,
 	struct sockaddr_storage* addr, socklen_t addrlen,
-	struct edns_option* opt_list)
+	struct edns_option* opt_list, int tcp_upstream, int ssl_upstream,
+	char* tls_auth_name, char* https_path)
 {
 	struct serviced_query key;
 	key.node.key = &key;
+	/* the transport fields that serviced_cmp compares */
+	key.tcp_upstream = tcp_upstream;
+	key.ssl_upstream = ssl_upstream;
+	key.tls_auth_name = tls_auth_name;
+	key.https_path = https_path;
 	key.qbuf = sldns_buffer_begin(buff);
 	key.qbuflen = sldns_buffer_limit(buff);
 	key.dnssec = dnssec;
@@ -2727,7 +2886,12 @@ serviced_timer_cb(void* arg)
 	if(!sq->cblist)
 		goto delete;
 	/* perform first network action */
-	if(outnet->do_udp && !(sq->tcp_upstream || sq->ssl_upstream)) {
+	if(sq->https_path) {
+		/* DNS-over-HTTPS; test it first, since ssl_upstream is set
+		 * as well */
+		if(!serviced_doh_send(sq, outnet->udp_buff))
+			goto delete;
+	} else if(outnet->do_udp && !(sq->tcp_upstream || sq->ssl_upstream)) {
 		if(!serviced_udp_send(sq, outnet->udp_buff))
 			goto delete;
 	} else {
@@ -2746,7 +2910,8 @@ delete:
 static struct serviced_query*
 serviced_create(struct outside_network* outnet, sldns_buffer* buff, int dnssec,
 	int want_dnssec, int nocaps, int tcp_upstream, int ssl_upstream,
-	char* tls_auth_name, struct sockaddr_storage* addr, socklen_t addrlen,
+	char* tls_auth_name, char* https_path,
+	struct sockaddr_storage* addr, socklen_t addrlen,
 	uint8_t* zone, size_t zonelen, int qtype, struct edns_option* opt_list,
 	size_t pad_queries_block_size, struct alloc_cache* alloc,
 	struct regional* region)
@@ -2793,6 +2958,16 @@ serviced_create(struct outside_network* outnet, sldns_buffer* buff, int dnssec,
 		}
 	} else {
 		sq->tls_auth_name = NULL;
+	}
+	if(https_path) {
+		sq->https_path = regional_strdup(region, https_path);
+		if(!sq->https_path) {
+			alloc_reg_release(alloc, region);
+			free(sq);
+			return NULL;
+		}
+	} else {
+		sq->https_path = NULL;
 	}
 	memcpy(&sq->addr, addr, addrlen);
 	sq->addrlen = addrlen;
@@ -2870,7 +3045,15 @@ static void
 serviced_delete(struct serviced_query* sq)
 {
 	verbose(VERB_CLIENT, "serviced_delete");
-	if(sq->pending) {
+	if(sq->pending && sq->status == serviced_query_DOH) {
+		/* cancel the DNS-over-HTTPS query: close its connection or
+		 * remove it from the wait list */
+		struct doh_query* doh = (struct doh_query*)sq->pending;
+		verbose(VERB_CLIENT, "serviced_delete: DOH");
+		doh->sq = NULL;
+		sq->pending = NULL;
+		doh_query_delete(doh);
+	} else if(sq->pending) {
 		/* clear up the pending query */
 		if(sq->status == serviced_query_UDP_EDNS ||
 			sq->status == serviced_query_UDP ||
@@ -3354,6 +3537,2607 @@ serviced_tcp_send(struct serviced_query* sq, sldns_buffer* buff)
 	return sq->pending != NULL;
 }
 
+/*
+ * DNS-over-HTTPS (RFC 8484) upstream, the HTTP/1.1 path.
+ * Each query is an HTTP/1.1 POST over its own TLS connection
+ * (Connection: close), through the http client comm point that the
+ * auth-zone downloads also use. Everything below serviced_doh_send is
+ * private to this transport; above it, the serviced query and the
+ * callbacks work as for DNS-over-TLS.
+ */
+
+/** printf into a buffer, return 0 if it does not fit (sldns_buffer_printf
+ * would move the position past the end on truncation) */
+static int
+doh_buf_printf(sldns_buffer* buf, const char* format, ...)
+	ATTR_FORMAT(printf, 2, 3);
+
+static int
+doh_buf_printf(sldns_buffer* buf, const char* format, ...)
+{
+	va_list args;
+	int written;
+	size_t remaining = sldns_buffer_remaining(buf);
+	va_start(args, format);
+	written = vsnprintf((char*)sldns_buffer_current(buf), remaining,
+		format, args);
+	va_end(args);
+	if(written < 0 || (size_t)written >= remaining)
+		return 0;
+	sldns_buffer_skip(buf, (ssize_t)written);
+	return 1;
+}
+
+/** true if the string can be put in an HTTP request line or header
+ * as is: printable ASCII without spaces, no CR or LF */
+static int
+doh_str_is_token(const char* s)
+{
+	if(!s || !*s)
+		return 0;
+	for(; *s; s++) {
+		if((unsigned char)*s <= 0x20 || (unsigned char)*s >= 0x7f)
+			return 0;
+	}
+	return 1;
+}
+
+int
+doh_build_request(sldns_buffer* buf, char* host, int port, char* path,
+	uint8_t* msg, size_t msglen, struct config_file* cfg)
+{
+	char portstr[16];
+	/* refuse values that would break the request line or headers */
+	if(!doh_str_is_token(host) || !doh_str_is_token(path) ||
+		path[0] != '/')
+		return 0;
+	sldns_buffer_clear(buf);
+	/* RFC 8484 section 4.1: POST, with the DNS message as the body */
+	if(!doh_buf_printf(buf, "POST %s HTTP/1.1\r\n", path))
+		return 0;
+	/* RFC 9112 section 3.2: Host is the authority of the target URI,
+	 * https://host[:port]/path; the port is left out when it is the
+	 * https default, 443. The authname is a DNS name; bracket an IPv6
+	 * literal. */
+	if(port > 0 && port != UNBOUND_DNS_OVER_HTTPS_PORT)
+		snprintf(portstr, sizeof(portstr), ":%d", port);
+	else	portstr[0] = 0;
+	if(!doh_buf_printf(buf, (strchr(host, ':')?"Host: [%s]%s\r\n":
+		"Host: %s%s\r\n"), host, portstr))
+		return 0;
+	if(cfg && !cfg->hide_http_user_agent) {
+		if(cfg->http_user_agent && cfg->http_user_agent[0]) {
+			if(!doh_buf_printf(buf, "User-Agent: %s\r\n",
+				cfg->http_user_agent))
+				return 0;
+		} else if(!doh_buf_printf(buf, "User-Agent: %s/%s\r\n",
+			PACKAGE_NAME, PACKAGE_VERSION))
+			return 0;
+	}
+	/* RFC 8484 section 4.1: SHOULD send Accept; section 6: the media
+	 * type is application/dns-message. HTTP/1.1 framing of a body sent
+	 * without chunked encoding needs Content-Length. */
+	if(!doh_buf_printf(buf, "Accept: application/dns-message\r\n"
+		"Content-Type: application/dns-message\r\n"
+		"Content-Length: %u\r\n"
+		"Connection: close\r\n"
+		"\r\n", (unsigned)msglen))
+		return 0;
+	if(sldns_buffer_remaining(buf) < msglen)
+		return 0;
+	sldns_buffer_write(buf, msg, msglen);
+	sldns_buffer_flip(buf);
+	return 1;
+}
+
+/** skip a domain name in a DNS message, with compression pointers.
+ * returns 0 if malformed. */
+static int
+doh_skip_name(uint8_t* pkt, size_t len, size_t* pos)
+{
+	while(*pos < len) {
+		uint8_t lab = pkt[*pos];
+		if((lab&0xc0) == 0xc0) {
+			if(*pos + 2 > len)
+				return 0;
+			*pos += 2;
+			return 1;
+		}
+		if((lab&0xc0) != 0)
+			return 0; /* unknown label type */
+		if(lab == 0) {
+			(*pos)++;
+			return 1;
+		}
+		*pos += (size_t)lab + 1;
+	}
+	return 0;
+}
+
+int
+doh_subtract_age(uint8_t* pkt, size_t len, uint32_t age)
+{
+	/* RFC 8484 section 5.1: the TTLs of the answer MUST be decreased
+	 * by the Age of the HTTP response. */
+	size_t pos = LDNS_HEADER_SIZE;
+	size_t i, num;
+	if(len < LDNS_HEADER_SIZE)
+		return 0;
+	num = (size_t)LDNS_QDCOUNT(pkt);
+	for(i=0; i<num; i++) {
+		if(!doh_skip_name(pkt, len, &pos) || pos + 4 > len)
+			return 0;
+		pos += 4;
+	}
+	num = (size_t)LDNS_ANCOUNT(pkt) + (size_t)LDNS_NSCOUNT(pkt) +
+		(size_t)LDNS_ARCOUNT(pkt);
+	for(i=0; i<num; i++) {
+		uint16_t type, rdlen;
+		if(!doh_skip_name(pkt, len, &pos) || pos + 10 > len)
+			return 0;
+		type = sldns_read_uint16(pkt+pos);
+		/* the OPT TTL field holds EDNS flags, not a TTL */
+		if(type != LDNS_RR_TYPE_OPT) {
+			uint32_t ttl = sldns_read_uint32(pkt+pos+4);
+			ttl = (ttl > age)?ttl-age:0;
+			sldns_write_uint32(pkt+pos+4, ttl);
+		}
+		rdlen = sldns_read_uint16(pkt+pos+8);
+		pos += 10;
+		if(pos + rdlen > len)
+			return 0;
+		pos += rdlen;
+	}
+	return 1;
+}
+
+/* With DoH the DNS ID is 0 (RFC 8484 section 4.1), so this is the check
+ * that ties the answer to the query. The qname compare is case
+ * insensitive; serviced_callbacks checks the 0x20 bits. */
+int
+doh_question_match(struct serviced_query* sq, uint8_t* pkt, size_t len)
+{
+	/* sq->qbuf is the query without the ID: flags, counts, qname,
+	 * qtype, qclass */
+	uint8_t* q = sq->qbuf + 10;
+	size_t qlen = sq->qbuflen - 10;
+	size_t pos = LDNS_HEADER_SIZE, i = 0;
+	if(len < LDNS_HEADER_SIZE || LDNS_QDCOUNT(pkt) != 1)
+		return 0;
+	while(1) {
+		uint8_t lab;
+		size_t k;
+		if(pos >= len || i >= qlen)
+			return 0;
+		lab = pkt[pos];
+		/* a compression pointer cannot occur in the first name */
+		if((lab&0xc0) != 0 || lab != q[i])
+			return 0;
+		if(pos + 1 + lab > len || i + 1 + lab > qlen)
+			return 0;
+		for(k=1; k<=(size_t)lab; k++) {
+			if(tolower((unsigned char)pkt[pos+k]) !=
+				tolower((unsigned char)q[i+k]))
+				return 0;
+		}
+		pos += (size_t)lab + 1;
+		i += (size_t)lab + 1;
+		if(lab == 0)
+			break;
+	}
+	/* qtype and qclass */
+	if(pos + 4 > len || i + 4 != qlen)
+		return 0;
+	return memcmp(pkt+pos, q+i, 4) == 0;
+}
+
+/** link the doh query into the list of all live doh queries */
+static void
+doh_all_link(struct outside_network* outnet, struct doh_query* doh)
+{
+	doh->all_prev = NULL;
+	doh->all_next = outnet->doh_all;
+	if(outnet->doh_all)
+		outnet->doh_all->all_prev = doh;
+	outnet->doh_all = doh;
+}
+
+/** unlink the doh query from the list of all live doh queries */
+static void
+doh_all_unlink(struct outside_network* outnet, struct doh_query* doh)
+{
+	if(doh->all_prev)
+		doh->all_prev->all_next = doh->all_next;
+	else	outnet->doh_all = doh->all_next;
+	if(doh->all_next)
+		doh->all_next->all_prev = doh->all_prev;
+	doh->all_prev = NULL;
+	doh->all_next = NULL;
+}
+
+/** remove the doh query from the wait list */
+static void
+doh_wait_remove(struct outside_network* outnet, struct doh_query* doh)
+{
+	struct doh_query* p = outnet->doh_wait_first, *prev = NULL;
+	if(!doh->on_wait_list)
+		return;
+	while(p) {
+		if(p == doh) {
+			if(prev)
+				prev->wait_next = p->wait_next;
+			else	outnet->doh_wait_first = p->wait_next;
+			if(outnet->doh_wait_last == p)
+				outnet->doh_wait_last = prev;
+			break;
+		}
+		prev = p;
+		p = p->wait_next;
+	}
+	doh->on_wait_list = 0;
+	doh->wait_next = NULL;
+}
+
+/** free the doh query and everything it holds; it must be detached from
+ * its serviced query. Closes the connection, if any. */
+static void
+doh_query_free(struct doh_query* doh)
+{
+	struct outside_network* outnet = doh->outnet;
+	log_assert(doh->sq == NULL);
+	doh_wait_remove(outnet, doh);
+	doh_all_unlink(outnet, doh);
+	doh_done_unlink(outnet, doh);
+#ifdef USE_DOH_UPSTREAM_H2
+	if(doh->h2) {
+		struct doh_h2_conn* hc = doh->h2;
+		/* RST_STREAM(CANCEL) a submitted stream and send it; the
+		 * connection stays for the other queries */
+		doh_h2_detach(doh, 1);
+		doh_h2_pump(hc);
+	}
+#endif
+	if(doh->cp) {
+		/* closes the fd, frees the SSL if the error path in netevent
+		 * did not already do that */
+		comm_point_delete(doh->cp);
+		doh->cp = NULL;
+		log_assert(outnet->doh_num_active > 0);
+		outnet->doh_num_active--;
+	}
+	comm_timer_delete(doh->timer);
+	comm_timer_delete(doh->connect_timer);
+	comm_timer_delete(doh->fail_timer);
+	sldns_buffer_free(doh->resp);
+	sldns_buffer_free(doh->req);
+	free(doh);
+}
+
+/** start the connection of a doh query, returns 0 on failure */
+#ifdef USE_DNSTAP
+/** log a DNS-over-HTTPS query to dnstap, as it is sent */
+static void
+doh_dnstap_query(struct doh_query* doh)
+{
+	struct outside_network* outnet = doh->outnet;
+	struct serviced_query* sq = doh->sq;
+	sldns_buffer tmp;
+	if(!outnet->dtenv || !sq || !doh->pi ||
+		!(outnet->dtenv->log_resolver_query_messages ||
+		outnet->dtenv->log_forwarder_query_messages))
+		return;
+	sldns_buffer_init_frm_data(&tmp, doh->msg, doh->msglen);
+	dt_msg_send_outside_query(outnet->dtenv, &sq->addr, &doh->pi->addr,
+		comm_http, NULL, sq->zone, sq->zonelen, &tmp);
+}
+
+/** log a DNS-over-HTTPS response, in buf, to dnstap */
+static void
+doh_dnstap_response(struct doh_query* doh, struct serviced_query* sq,
+	sldns_buffer* buf)
+{
+	struct outside_network* outnet = doh->outnet;
+	if(!outnet->dtenv || !doh->pi ||
+		!(outnet->dtenv->log_resolver_response_messages ||
+		outnet->dtenv->log_forwarder_response_messages))
+		return;
+	log_addr(VERB_ALGO, "response from upstream", &sq->addr, sq->addrlen);
+	log_addr(VERB_ALGO, "to local addr", &doh->pi->addr,
+		doh->pi->addrlen);
+	dt_msg_send_outside_response(outnet->dtenv, &sq->addr,
+		&doh->pi->addr, comm_http, NULL, sq->zone, sq->zonelen,
+		sq->qbuf, sq->qbuflen, &sq->last_sent_time, outnet->now_tv,
+		buf);
+}
+#endif /* USE_DNSTAP */
+
+static int
+doh_start(struct doh_query* doh)
+{
+	struct outside_network* outnet = doh->outnet;
+	struct serviced_query* sq = doh->sq;
+	struct timeval now = *outnet->now_tv, tv;
+	int remain, ctimeout;
+	log_assert(sq && !doh->cp && !doh->on_wait_list);
+	/* milliseconds left until the absolute deadline */
+	remain = (int)(doh->deadline.tv_sec - now.tv_sec)*1000 +
+		(int)(doh->deadline.tv_usec - now.tv_usec)/1000;
+	if(remain <= 0)
+		return 0;
+	if(!doh->resp) {
+		doh->resp = sldns_buffer_new(DOH_MAX_MESSAGE_SIZE);
+		if(!doh->resp) {
+			log_err("DNS-over-HTTPS: out of memory");
+			return 0;
+		}
+	}
+	sldns_buffer_clear(doh->resp);
+	/* a query requeued from HTTP/2 may carry an earlier attempt's
+	 * response state */
+	doh->resp_overflow = 0;
+	doh->ctype_ok = 0;
+	doh->age = -1;
+	/* the comm point inactivity timeout is re-armed at every step of
+	 * the exchange, so it cannot be the deadline; our timers are */
+	doh->cp = outnet_comm_point_for_http_req(outnet, outnet_doh_cb, doh,
+		&sq->addr, sq->addrlen, remain, sq->tls_auth_name,
+		sldns_buffer_begin(doh->req), sldns_buffer_limit(doh->req),
+		&doh->pi);
+	if(!doh->cp)
+		return 0;
+	/* strict HTTP/1.1 response checks for this comm point */
+	doh->cp->http_doh = 1;
+	doh->cp->http_doh_age = -1;
+	outnet->doh_num_active++;
+#ifdef USE_DNSTAP
+	doh_dnstap_query(doh);
+#endif
+	/* measure the round trip from the connection start, not from the
+	 * time it went on the wait list */
+	sq->last_sent_time = now;
+	/* connect deadline: TCP connect plus TLS handshake */
+	ctimeout = outnet->https_upstream_connect_timeout;
+	if(ctimeout > remain)
+		ctimeout = remain;
+	tv.tv_sec = ctimeout/1000;
+	tv.tv_usec = (ctimeout%1000)*1000;
+	comm_timer_set(doh->connect_timer, &tv);
+	if(verbosity >= VERB_QUERY) {
+		char a[128];
+		addr_to_str(&sq->addr, sq->addrlen, a, sizeof(a));
+		verbose(VERB_QUERY, "DNS-over-HTTPS POST https://%s%s to "
+			"%s port %d (%d active, deadline %d msec)",
+			sq->tls_auth_name, sq->https_path, a,
+			(int)ntohs(((struct sockaddr_in*)&sq->addr)->sin_port),
+			(int)outnet->doh_num_active, remain);
+	}
+	return 1;
+}
+
+/** start queries from the wait list while there are free slots */
+static void
+doh_start_next(struct outside_network* outnet)
+{
+	/* it runs from doh_start_timer, and a start failure is reported
+	 * from a timer; so this does not recurse into the mesh */
+	struct doh_query* doh, *next;
+	if(outnet->doh_in_start_next || outnet->want_to_quit)
+		return;
+	outnet->doh_in_start_next = 1;
+	/* in order; a query whose server has a pooled HTTP/2 connection
+	 * needs no slot, so it does not wait behind the others */
+	for(doh = outnet->doh_wait_first; doh; doh = next) {
+		next = doh->wait_next;
+		if(!doh_can_start(outnet, doh))
+			continue;
+		doh_wait_remove(outnet, doh);
+		if(!doh_dispatch(doh, 1)) {
+			struct timeval tv;
+			memset(&tv, 0, sizeof(tv));
+			comm_timer_set(doh->fail_timer, &tv);
+		}
+	}
+	outnet->doh_in_start_next = 0;
+}
+
+/** a slot may have become free: start the waiting queries from a zero
+ * delay timer, not right away. A batch of cancellations in one event,
+ * mesh_delete_all from flush_requestlist or fast_reload for example,
+ * then completes before any waiter starts, instead of connecting for
+ * waiters that are deleted a moment later. */
+static void
+doh_schedule_start(struct outside_network* outnet)
+{
+	struct timeval tv;
+	if(!outnet->doh_wait_first || outnet->want_to_quit ||
+		outnet->doh_num_active >= outnet->num_tcp)
+		return;
+	memset(&tv, 0, sizeof(tv));
+	comm_timer_set(outnet->doh_start_timer, &tv);
+}
+
+void
+doh_start_timer_cb(void* arg)
+{
+	doh_start_next((struct outside_network*)arg);
+}
+
+static void
+doh_query_delete(struct doh_query* doh)
+{
+	struct outside_network* outnet = doh->outnet;
+	doh_query_free(doh);
+	doh_schedule_start(outnet);
+}
+
+static void
+doh_pool_delete(struct outside_network* outnet)
+{
+#ifdef USE_DOH_UPSTREAM_H2
+	struct doh_h2_conn* hc;
+	/* no I/O and no stream resets on the way down: mark every HTTP/2
+	 * connection dead first, the queries are then freed without
+	 * touching nghttp2 */
+	for(hc = outnet->doh_h2_all; hc; hc = hc->all_next) {
+		if(hc->in_tree) {
+			(void)rbtree_delete(outnet->doh_h2_pool, &hc->key);
+			hc->in_tree = 0;
+		}
+		hc->state = doh_h2_dead;
+	}
+#endif
+	while(outnet->doh_all) {
+		struct doh_query* doh = outnet->doh_all;
+		if(doh->sq) {
+			/* the sq is freed later by serviced_node_del or
+			 * serviced_delete; it must not point to freed memory */
+			doh->sq->pending = NULL;
+			doh->sq = NULL;
+		}
+		doh_query_free(doh);
+	}
+#ifdef USE_DOH_UPSTREAM_H2
+	/* closes the sockets and frees the slots */
+	while(outnet->doh_h2_all)
+		doh_h2_conn_free(outnet->doh_h2_all);
+	if(outnet->doh_h1_only) {
+		traverse_postorder(outnet->doh_h1_only, doh_h1_only_node_del,
+			NULL);
+		rbtree_init(outnet->doh_h1_only, doh_h2_key_cmp);
+	}
+#endif
+	log_assert(outnet->doh_done_first == NULL);
+	log_assert(outnet->doh_wait_first == NULL);
+	log_assert(outnet->doh_num_active == 0);
+}
+
+/** check the response and put the DNS message in c->buffer.
+ * returns NETEVENT_NOERROR or NETEVENT_CLOSED. */
+static int
+doh_check_response(struct doh_query* doh, struct serviced_query* sq,
+	struct comm_point* c)
+{
+	uint8_t* pkt = sldns_buffer_begin(doh->resp);
+	size_t len = sldns_buffer_limit(doh->resp);
+	if(!doh->ctype_ok) {
+		/* RFC 8484 section 6: application/dns-message */
+		log_addr(VERB_QUERY, "DNS-over-HTTPS: response Content-Type "
+			"is not application/dns-message from", &sq->addr,
+			sq->addrlen);
+		return NETEVENT_CLOSED;
+	}
+	if(doh->resp_overflow || len < LDNS_HEADER_SIZE ||
+		len > DOH_MAX_MESSAGE_SIZE) {
+		log_addr(VERB_QUERY, "DNS-over-HTTPS: response body length "
+			"out of range (12..65535) from", &sq->addr,
+			sq->addrlen);
+		return NETEVENT_CLOSED;
+	}
+	if(!doh_question_match(sq, pkt, len)) {
+		log_addr(VERB_QUERY, "DNS-over-HTTPS: response question "
+			"does not match the query, from", &sq->addr,
+			sq->addrlen);
+		return NETEVENT_CLOSED;
+	}
+	if(doh->age > 0) {
+		uint32_t age = (doh->age > (long long)0xffffffff)?
+			0xffffffff:(uint32_t)doh->age;
+		if(!doh_subtract_age(pkt, len, age)) {
+			log_addr(VERB_QUERY, "DNS-over-HTTPS: malformed "
+				"response from", &sq->addr, sq->addrlen);
+			return NETEVENT_CLOSED;
+		}
+	}
+	if(len > sldns_buffer_capacity(c->buffer)) {
+		verbose(VERB_QUERY, "DNS-over-HTTPS: response of %d bytes "
+			"exceeds msg-buffer-size", (int)len);
+		return NETEVENT_CLOSED;
+	}
+	/* the callbacks read the DNS message from c->buffer */
+	sldns_buffer_clear(c->buffer);
+	sldns_buffer_write(c->buffer, pkt, len);
+	sldns_buffer_flip(c->buffer);
+	return NETEVENT_NOERROR;
+}
+
+/** finish a doh query with the result; the order of the steps matters */
+static void
+doh_finish(struct doh_query* doh, int error)
+{
+	struct outside_network* outnet = doh->outnet;
+	struct serviced_query* sq = doh->sq;
+	struct comm_point* c = doh->cp;
+	/* 1. disable the timers, detach the serviced query. sq->pending
+	 * must be NULL before serviced_tcp_callback: with USE_DNSTAP that
+	 * function casts sq->pending to a struct waiting_tcp* first, so
+	 * the dnstap response is logged here and not there. */
+	comm_timer_disable(doh->timer);
+	comm_timer_disable(doh->connect_timer);
+	comm_timer_disable(doh->fail_timer);
+	doh->sq = NULL;
+	if(sq) {
+		sq->pending = NULL;
+		/* 2. validate the response */
+		if(error == NETEVENT_NOERROR) {
+			/* HTTP/2 answers have no comm point of their own */
+			if(!c)
+				c = outnet->doh_carrier;
+			error = doh_check_response(doh, sq, c);
+#ifdef USE_DNSTAP
+			if(error == NETEVENT_NOERROR)
+				doh_dnstap_response(doh, sq, c->buffer);
+#endif
+		}
+		if(error != NETEVENT_NOERROR)
+			log_addr(VERB_QUERY, "DNS-over-HTTPS query failed for",
+				&sq->addr, sq->addrlen);
+		/* 3. infra RTT update and the callbacks. The DOH status
+		 * skips the TCP EDNS fallback branches. c may be NULL on
+		 * errors; on errors the comm point is already closed. */
+		(void)serviced_tcp_callback(c, sq, error, NULL);
+		/* 4. never touch sq again */
+	}
+	/* 4. delete the comm point and timers, free, start the next */
+	doh_query_free(doh);
+	doh_schedule_start(outnet);
+}
+
+int
+outnet_doh_cb(struct comm_point* c, void* arg, int error,
+	struct comm_reply* ATTR_UNUSED(rep))
+{
+	struct doh_query* doh = (struct doh_query*)arg;
+	log_assert(doh->cp == c);
+	if(error == NETEVENT_NOERROR) {
+		/* a segment of the body; append it, then the http reader
+		 * wants c->buffer cleared */
+		size_t n = sldns_buffer_limit(c->buffer);
+		if(n > sldns_buffer_remaining(doh->resp)) {
+			/* a chunked body over the limit: stop reading it
+			 * now, as the HTTP/2 path cancels the stream.
+			 * The comm point is not deleted inside its own
+			 * callback, the fail timer finishes the query. */
+			if(!doh->resp_overflow) {
+				struct timeval tv;
+				if(doh->sq)
+					log_addr(VERB_QUERY, "DNS-over-HTTPS: "
+						"response body over 65535 "
+						"bytes, abort, from",
+						&doh->sq->addr,
+						doh->sq->addrlen);
+				comm_point_stop_listening(c);
+				memset(&tv, 0, sizeof(tv));
+				comm_timer_set(doh->fail_timer, &tv);
+			}
+			doh->resp_overflow = 1;
+		} else	sldns_buffer_write(doh->resp,
+				sldns_buffer_begin(c->buffer), n);
+		sldns_buffer_clear(c->buffer);
+		return 0;
+	}
+	if(error == NETEVENT_DONE) {
+		/* the last segment; with Content-Length, take no more than
+		 * the bytes that are still expected */
+		size_t n = sldns_buffer_limit(c->buffer);
+		if(!c->http_is_chunked && n > c->tcp_byte_count)
+			n = c->tcp_byte_count;
+		if(n > sldns_buffer_remaining(doh->resp))
+			doh->resp_overflow = 1;
+		else if(n > 0)
+			sldns_buffer_write(doh->resp,
+				sldns_buffer_begin(c->buffer), n);
+		sldns_buffer_flip(doh->resp);
+		doh->ctype_ok = c->http_doh_ctype_ok;
+		doh->age = c->http_doh_age;
+		/* doh_finish deletes c; the http reader returns right after
+		 * this callback, as for the auth-zone http transfers */
+		doh_finish(doh, NETEVENT_NOERROR);
+		return 0;
+	}
+	/* NETEVENT_CLOSED or NETEVENT_TIMEOUT; netevent has already
+	 * closed the connection and freed c->ssl, do not touch them */
+	doh_finish(doh, (error == NETEVENT_TIMEOUT)?NETEVENT_TIMEOUT:
+		NETEVENT_CLOSED);
+	return 0;
+}
+
+void
+doh_timer_cb(void* arg)
+{
+	struct doh_query* doh = (struct doh_query*)arg;
+	if(doh->sq)
+		log_addr(VERB_QUERY, "DNS-over-HTTPS query deadline passed "
+			"for", &doh->sq->addr, doh->sq->addrlen);
+#ifdef USE_DOH_UPSTREAM_H2
+	if(doh->h2) {
+		struct doh_h2_conn* hc = doh->h2;
+		/* if nothing came back since the request went out, it is
+		 * a slow answer or a silent connection; a PING tells
+		 * which (doh_h2_ping_timer_cb). The deadline is RTO based
+		 * and the RTO of a reused connection is low, so a slow
+		 * answer on a quiet connection is common and is not a
+		 * reason to close the connection */
+		int silent = (doh->h2_sent &&
+			hc->frames_in == doh->frames_at_send);
+		/* cancel only this stream; the iterator tries again */
+		if(verbosity >= VERB_QUERY) {
+			char m[96];
+			snprintf(m, sizeof(m), "deadline, cancel stream %d "
+				"(%s)", (int)doh->stream_id, doh->h2_sent?
+				(!silent?"sent, connection alive":"sent, "
+				"nothing received since"):(doh->stream_id?
+				"submitted, not sent":"waits for the "
+				"connection"));
+			doh_h2_log(VERB_QUERY, hc, m);
+		}
+		doh_h2_detach(doh, 1);
+		if(silent)
+			doh_h2_ping(hc);
+		doh_h2_pump(hc);
+	}
+#endif
+	doh_finish(doh, NETEVENT_TIMEOUT);
+}
+
+void
+doh_connect_timer_cb(void* arg)
+{
+	struct doh_query* doh = (struct doh_query*)arg;
+	struct comm_point* c = doh->cp;
+	/* the connect and handshake are done once request bytes have been
+	 * written, or when the TCP connect has completed and the TLS
+	 * handshake is past its read and write steps (a full socket send
+	 * buffer can hold up the first request bytes after that) */
+	if(!c || c->tcp_is_reading || sldns_buffer_position(c->buffer) > 0)
+		return;
+	if(!c->tcp_check_nb_connect && c->ssl &&
+		c->ssl_shake_state != comm_ssl_shake_read &&
+		c->ssl_shake_state != comm_ssl_shake_write)
+		return;
+	if(doh->sq)
+		log_addr(VERB_QUERY, "DNS-over-HTTPS connect and TLS "
+			"handshake timed out for", &doh->sq->addr,
+			doh->sq->addrlen);
+	doh_finish(doh, NETEVENT_TIMEOUT);
+}
+
+void
+doh_fail_timer_cb(void* arg)
+{
+	struct doh_query* doh = (struct doh_query*)arg;
+	doh_finish(doh, NETEVENT_CLOSED);
+}
+
+/*
+ * DNS-over-HTTPS upstream, the HTTP/2 path, with connection reuse.
+ * Queries to the same server (address with port, tls auth name) share
+ * one pooled TLS connection; each query is an HTTP/2 stream, matched by
+ * its stream user data, never by the DNS ID. The connection offers ALPN
+ * "h2" and "http/1.1"; a server that does not pick h2 is remembered as
+ * h1-only for DOH_H1_ONLY_SECS and its queries take the HTTP/1.1 path.
+ *
+ * Behaviour, on both paths unless noted: interim 1xx responses are
+ * skipped; the final response needs a 2xx status, Content-Type
+ * application/dns-message, a body of 12 to 65535 bytes and the question
+ * of the query; the TTLs are decreased by the Age header. A body that
+ * grows beyond 65535 bytes fails the query at once (RST_STREAM CANCEL on
+ * HTTP/2). On HTTP/2, which needs TLS 1.2 or later (RFC 9113 section
+ * 9.2): a query that passes its deadline cancels only its stream; if
+ * nothing came back on the connection since that query was sent, a PING
+ * is sent, and without any frame back within the connect timeout (at
+ * least 1 second) the connection is closed and its queries fail. After
+ * a GOAWAY the connection takes no new streams; the streams the server
+ * did not process, and the requests still queued on it, go once more on
+ * a new connection. An idle connection is closed to free a slot for
+ * waiting queries.
+ *
+ * The I/O is done here on a raw comm point with nghttp2 in memory mode
+ * (mem_recv2/mem_send2); netevent's http2 code is server code and not
+ * used. nghttp2 callbacks only record state: finished queries go on the
+ * outnet done list and are delivered from a zero delay timer, and a dead
+ * connection is freed from that timer too, so the mesh is never entered
+ * from inside an nghttp2 callback and nothing is freed under it.
+ */
+
+#ifdef USE_DOH_UPSTREAM_H2
+/** done list: link a finished query, delivered by doh_done_timer */
+static void
+doh_done_add(struct outside_network* outnet, struct doh_query* doh,
+	int error, int requeue)
+{
+	struct timeval tv;
+	log_assert(!doh->on_done_list && !doh->on_wait_list && !doh->cp &&
+		!doh->h2);
+	doh->on_done_list = 1;
+	doh->done_error = error;
+	doh->done_requeue = requeue;
+	/* a finished query is delivered with its own result; a requeued
+	 * one keeps its deadline */
+	if(!requeue)
+		comm_timer_disable(doh->timer);
+	doh->done_next = NULL;
+	doh->done_prev = outnet->doh_done_last;
+	if(outnet->doh_done_last)
+		outnet->doh_done_last->done_next = doh;
+	else	outnet->doh_done_first = doh;
+	outnet->doh_done_last = doh;
+	memset(&tv, 0, sizeof(tv));
+	comm_timer_set(outnet->doh_done_timer, &tv);
+}
+#endif /* USE_DOH_UPSTREAM_H2 */
+
+/** done list: unlink the query */
+static void
+doh_done_unlink(struct outside_network* outnet, struct doh_query* doh)
+{
+	if(!doh->on_done_list)
+		return;
+	if(doh->done_prev)
+		doh->done_prev->done_next = doh->done_next;
+	else	outnet->doh_done_first = doh->done_next;
+	if(doh->done_next)
+		doh->done_next->done_prev = doh->done_prev;
+	else	outnet->doh_done_last = doh->done_prev;
+	doh->done_prev = NULL;
+	doh->done_next = NULL;
+	doh->on_done_list = 0;
+}
+
+/** put a query on the wait list for a free DoH slot, FIFO */
+static void
+doh_wait_add(struct outside_network* outnet, struct doh_query* doh)
+{
+	verbose(VERB_ALGO, "DNS-over-HTTPS: all %d slots in use, query waits",
+		(int)outnet->num_tcp);
+	doh->on_wait_list = 1;
+	doh->wait_next = NULL;
+	if(outnet->doh_wait_last)
+		outnet->doh_wait_last->wait_next = doh;
+	else	outnet->doh_wait_first = doh;
+	outnet->doh_wait_last = doh;
+}
+
+int
+doh_h2_key_cmp(const void* key1, const void* key2)
+{
+	struct doh_h2_key* k1 = (struct doh_h2_key*)key1;
+	struct doh_h2_key* k2 = (struct doh_h2_key*)key2;
+	int r = sockaddr_cmp(&k1->addr, k1->addrlen, &k2->addr, k2->addrlen);
+	if(r != 0)
+		return r;
+	return strcmp(k1->tls_auth_name, k2->tls_auth_name);
+}
+
+#ifdef USE_DOH_UPSTREAM_H2
+/** how long a server that did not negotiate h2 is used with HTTP/1.1
+ * before h2 is offered again, in seconds */
+#define DOH_H1_ONLY_SECS 600
+/** no new streams on a connection past this stream id; the largest is
+ * 2^31-1, RFC 9113 section 5.1.1 */
+#define DOH_H2_LAST_STREAM_ID 0x7fffff00u
+/** stop filling the output buffer from nghttp2 at this many bytes */
+#define DOH_H2_OUT_FILL 65536
+
+static int setup_comm_ssl(struct comm_point* cp,
+	struct outside_network* outnet, int fd, char* host);
+static int doh_dispatch(struct doh_query* doh, int from_wait);
+static void doh_h2_pump(struct doh_h2_conn* hc);
+
+/** make the lookup key for the server of a serviced query */
+static void
+doh_h2_key_set(struct doh_h2_key* k, struct serviced_query* sq)
+{
+	memset(k, 0, sizeof(*k));
+	memcpy(&k->addr, &sq->addr, sq->addrlen);
+	k->addrlen = sq->addrlen;
+	k->tls_auth_name = sq->tls_auth_name;
+}
+
+/** true if the server did not negotiate h2 recently; expired entries
+ * are removed, and the server is then probed with h2 again */
+static int
+doh_h1_only_check(struct outside_network* outnet, struct serviced_query* sq)
+{
+	struct doh_h2_key k;
+	struct doh_h1_only* e;
+	doh_h2_key_set(&k, sq);
+	e = (struct doh_h1_only*)rbtree_search(outnet->doh_h1_only, &k);
+	if(!e)
+		return 0;
+	if(e->until > *outnet->now_secs)
+		return 1;
+	log_addr(VERB_QUERY, "DNS-over-HTTPS: h1-only mark expired, offer h2 "
+		"again to", &sq->addr, sq->addrlen);
+	(void)rbtree_delete(outnet->doh_h1_only, &e->key);
+	free(e->key.tls_auth_name);
+	free(e);
+	return 0;
+}
+
+/** remember the server of the connection as h1-only */
+static void
+doh_h1_only_set(struct doh_h2_conn* hc)
+{
+	struct outside_network* outnet = hc->outnet;
+	struct doh_h1_only* e = (struct doh_h1_only*)rbtree_search(
+		outnet->doh_h1_only, &hc->key);
+	if(!e) {
+		e = (struct doh_h1_only*)calloc(1, sizeof(*e));
+		if(!e)
+			return; /* then h2 is offered again next time */
+		e->key = hc->key;
+		e->key.tls_auth_name = strdup(hc->key.tls_auth_name);
+		if(!e->key.tls_auth_name) {
+			free(e);
+			return;
+		}
+		e->node.key = &e->key;
+		(void)rbtree_insert(outnet->doh_h1_only, &e->node);
+	}
+	e->until = *outnet->now_secs + DOH_H1_ONLY_SECS;
+}
+
+/** the pooled connection for the server of a serviced query, or NULL */
+static struct doh_h2_conn*
+doh_h2_pool_find(struct outside_network* outnet, struct serviced_query* sq)
+{
+	struct doh_h2_key k;
+	doh_h2_key_set(&k, sq);
+	return (struct doh_h2_conn*)rbtree_search(outnet->doh_h2_pool, &k);
+}
+
+/** log a message with the connection's server */
+static void
+doh_h2_log(enum verbosity_value v, struct doh_h2_conn* hc, const char* msg)
+{
+	char a[128];
+	if(verbosity < v)
+		return;
+	addr_to_str(&hc->key.addr, hc->key.addrlen, a, sizeof(a));
+	verbose(v, "DNS-over-HTTPS h2 %s port %d (%s): %s", a,
+		(int)ntohs(((struct sockaddr_in*)&hc->key.addr)->sin_port),
+		hc->key.tls_auth_name, msg);
+}
+
+/** take the connection out of the pool, so it gets no new queries */
+static void
+doh_h2_pool_remove(struct doh_h2_conn* hc)
+{
+	if(!hc->in_tree)
+		return;
+	(void)rbtree_delete(hc->outnet->doh_h2_pool, &hc->key);
+	hc->in_tree = 0;
+}
+
+/** unlink a query from its connection. With rst, a submitted stream is
+ * reset with CANCEL. nghttp2 gets no more callbacks for it in any case.
+ * Not inside nghttp2 callbacks with rst. */
+static void
+doh_h2_detach(struct doh_query* doh, int rst)
+{
+	struct doh_h2_conn* hc = doh->h2;
+	if(!hc)
+		return;
+	if(doh->h2_prev)
+		doh->h2_prev->h2_next = doh->h2_next;
+	else	hc->q_first = doh->h2_next;
+	if(doh->h2_next)
+		doh->h2_next->h2_prev = doh->h2_prev;
+	else	hc->q_last = doh->h2_prev;
+	doh->h2_prev = NULL;
+	doh->h2_next = NULL;
+	hc->num_queries--;
+	if(doh->stream_id > 0 && hc->session && hc->state != doh_h2_dead) {
+		if(rst)
+			(void)nghttp2_submit_rst_stream(hc->session,
+				NGHTTP2_FLAG_NONE, doh->stream_id,
+				NGHTTP2_CANCEL);
+		(void)nghttp2_session_set_stream_user_data(hc->session,
+			doh->stream_id, NULL);
+	}
+	doh->h2 = NULL;
+	doh->stream_id = 0;
+	doh->h2_sent = 0;
+}
+
+/** the connection is dead: out of the pool, no more I/O, every query on
+ * it is finished with error. Freed later by doh_done_timer. Not inside
+ * nghttp2 callbacks. */
+static void
+doh_h2_kill(struct doh_h2_conn* hc, int error)
+{
+	struct outside_network* outnet = hc->outnet;
+	struct timeval tv;
+	if(hc->state == doh_h2_dead)
+		return;
+	doh_h2_pool_remove(hc);
+	hc->state = doh_h2_dead;
+	if(hc->cp)
+		comm_point_stop_listening(hc->cp);
+	comm_timer_disable(hc->connect_timer);
+	comm_timer_disable(hc->idle_timer);
+	comm_timer_disable(hc->read_timer);
+	comm_timer_disable(hc->ping_timer);
+	while(hc->q_first) {
+		struct doh_query* doh = hc->q_first;
+		doh_h2_detach(doh, 0);
+		doh_done_add(outnet, doh, error, 0);
+	}
+	/* the done timer frees the connection */
+	memset(&tv, 0, sizeof(tv));
+	comm_timer_set(outnet->doh_done_timer, &tv);
+}
+
+/** close and free the connection; it must have no queries */
+static void
+doh_h2_conn_free(struct doh_h2_conn* hc)
+{
+	struct outside_network* outnet = hc->outnet;
+	log_assert(hc->num_queries == 0 && hc->q_first == NULL);
+	doh_h2_pool_remove(hc);
+	if(hc->all_prev)
+		hc->all_prev->all_next = hc->all_next;
+	else	outnet->doh_h2_all = hc->all_next;
+	if(hc->all_next)
+		hc->all_next->all_prev = hc->all_prev;
+	/* nghttp2 allocates through hc, delete the session first */
+	if(hc->session)
+		nghttp2_session_del(hc->session);
+	if(hc->ssl) {
+		/* close_notify only on a connection that was up; not after
+		 * a fatal SSL error, and leave no errors in the queue */
+		if(hc->session && !hc->ssl_fatal)
+			(void)SSL_shutdown((SSL*)hc->ssl);
+		ERR_clear_error();
+		SSL_free((SSL*)hc->ssl);
+	}
+	/* a raw comm point does not close the fd */
+	comm_point_delete(hc->cp);
+	if(hc->fd != -1) {
+		sock_close(hc->fd);
+		/* the connection held one of the DoH slots */
+		log_assert(outnet->doh_num_active > 0);
+		outnet->doh_num_active--;
+	}
+	comm_timer_delete(hc->connect_timer);
+	comm_timer_delete(hc->idle_timer);
+	comm_timer_delete(hc->read_timer);
+	comm_timer_delete(hc->ping_timer);
+	free(hc->outbuf);
+	free(hc->key.tls_auth_name);
+	free(hc);
+}
+
+/** free the dead connections; returns true if one was freed */
+static int
+doh_h2_free_dead(struct outside_network* outnet)
+{
+	struct doh_h2_conn* hc = outnet->doh_h2_all, *next;
+	int freed = 0;
+	while(hc) {
+		next = hc->all_next;
+		if(hc->state == doh_h2_dead) {
+			doh_h2_conn_free(hc);
+			freed = 1;
+		}
+		hc = next;
+	}
+	return freed;
+}
+
+/** no new streams on the connection; it closes after its last stream */
+static void
+doh_h2_drain(struct doh_h2_conn* hc, const char* why)
+{
+	if(hc->state != doh_h2_open)
+		return;
+	doh_h2_log(VERB_QUERY, hc, why);
+	doh_h2_pool_remove(hc);
+	hc->state = doh_h2_draining;
+}
+
+/* ---- nghttp2 memory, counted for outnet_get_mem ---- */
+
+/** header in front of the nghttp2 allocations, keeps the size */
+#define DOH_H2_MEMHDR 16
+
+static void*
+doh_h2_malloc(size_t size, void* mud)
+{
+	uint8_t* p;
+	if(size > ((size_t)-1) - DOH_H2_MEMHDR)
+		return NULL;
+	p = (uint8_t*)malloc(size + DOH_H2_MEMHDR);
+	if(!p)
+		return NULL;
+	memcpy(p, &size, sizeof(size));
+	((struct doh_h2_conn*)mud)->mem += size;
+	return p + DOH_H2_MEMHDR;
+}
+
+static void
+doh_h2_free(void* ptr, void* mud)
+{
+	uint8_t* p;
+	size_t size;
+	if(!ptr)
+		return;
+	p = (uint8_t*)ptr - DOH_H2_MEMHDR;
+	memcpy(&size, p, sizeof(size));
+	((struct doh_h2_conn*)mud)->mem -= size;
+	free(p);
+}
+
+static void*
+doh_h2_calloc(size_t nmemb, size_t size, void* mud)
+{
+	void* p;
+	if(size != 0 && nmemb > ((size_t)-1) / size)
+		return NULL;
+	p = doh_h2_malloc(nmemb*size, mud);
+	if(p)
+		memset(p, 0, nmemb*size);
+	return p;
+}
+
+static void*
+doh_h2_realloc(void* ptr, size_t size, void* mud)
+{
+	uint8_t* p;
+	size_t old;
+	if(!ptr)
+		return doh_h2_malloc(size, mud);
+	if(size > ((size_t)-1) - DOH_H2_MEMHDR)
+		return NULL;
+	p = (uint8_t*)ptr - DOH_H2_MEMHDR;
+	memcpy(&old, p, sizeof(old));
+	p = (uint8_t*)realloc(p, size + DOH_H2_MEMHDR);
+	if(!p)
+		return NULL;
+	memcpy(p, &size, sizeof(size));
+	((struct doh_h2_conn*)mud)->mem -= old;
+	((struct doh_h2_conn*)mud)->mem += size;
+	return p + DOH_H2_MEMHDR;
+}
+
+/* ---- nghttp2 callbacks: they record state and never deliver ---- */
+
+/** request body: the DNS message */
+static nghttp2_ssize
+doh_h2_read_body(nghttp2_session* session, int32_t stream_id, uint8_t* buf,
+	size_t length, uint32_t* data_flags,
+	nghttp2_data_source* ATTR_UNUSED(source), void* ATTR_UNUSED(cb_arg))
+{
+	/* by stream user data, so a detached query is never read */
+	struct doh_query* doh = (struct doh_query*)
+		nghttp2_session_get_stream_user_data(session, stream_id);
+	size_t n;
+	if(!doh)
+		return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+	n = doh->msglen - doh->msg_off;
+	if(n > length)
+		n = length;
+	memcpy(buf, doh->msg + doh->msg_off, n);
+	doh->msg_off += n;
+	if(doh->msg_off >= doh->msglen)
+		*data_flags |= NGHTTP2_DATA_FLAG_EOF;
+	return (nghttp2_ssize)n;
+}
+
+static int
+doh_h2_on_begin_headers(nghttp2_session* session, const nghttp2_frame* frame,
+	void* ATTR_UNUSED(cb_arg))
+{
+	struct doh_query* doh;
+	if(frame->hd.type != NGHTTP2_HEADERS)
+		return 0;
+	doh = (struct doh_query*)nghttp2_session_get_stream_user_data(
+		session, frame->hd.stream_id);
+	/* a block without :status is a trailer block; it is ignored */
+	if(doh)
+		doh->h2_block = 0;
+	return 0;
+}
+
+/** parse a decimal header value in full; returns 0 if it is not one */
+static int
+doh_h2_parse_num(const uint8_t* value, size_t len, long long* res)
+{
+	char v[32];
+	char* end = NULL;
+	if(len == 0 || len >= sizeof(v))
+		return 0;
+	memcpy(v, value, len);
+	v[len] = 0;
+	if(!isdigit((unsigned char)v[0]))
+		return 0;
+	errno = 0;
+	*res = strtoll(v, &end, 10);
+	return (errno == 0 && end && *end == 0);
+}
+
+static int
+doh_h2_on_header(nghttp2_session* session, const nghttp2_frame* frame,
+	const uint8_t* name, size_t namelen, const uint8_t* value,
+	size_t valuelen, uint8_t ATTR_UNUSED(flags), void* ATTR_UNUSED(cb_arg))
+{
+	struct doh_query* doh;
+	long long n;
+	if(frame->hd.type != NGHTTP2_HEADERS)
+		return 0;
+	doh = (struct doh_query*)nghttp2_session_get_stream_user_data(
+		session, frame->hd.stream_id);
+	if(!doh)
+		return 0;
+	/* nghttp2 checks that names are lowercase and that pseudo headers
+	 * come first, so :status is the first field of a response block */
+	if(namelen == 7 && memcmp(name, ":status", 7) == 0) {
+		if(valuelen != 3 || !doh_h2_parse_num(value, valuelen, &n)) {
+			doh->h2_bad = 1;
+			return 0;
+		}
+		if(n >= 100 && n <= 199) {
+			/* RFC 9110 section 15.2: an interim response;
+			 * its fields do not describe the final one */
+			doh->h2_block = 1;
+			return 0;
+		}
+		/* the final response; same state as a new HTTP/1.1
+		 * response */
+		doh->h2_block = 2;
+		doh->http_status = (int)n;
+		doh->ctype_seen = 0;
+		doh->ctype_ok = 0;
+		doh->age = -1;
+		return 0;
+	}
+	if(doh->h2_block != 2)
+		return 0; /* interim response or trailers */
+	if(namelen == 12 && memcmp(name, "content-type", 12) == 0) {
+		/* RFC 9110 section 8.3: a single value, as on the HTTP/1.1 path */
+		if(doh->ctype_seen) {
+			verbose(VERB_QUERY, "DNS-over-HTTPS: repeated "
+				"content-type header: %.*s", (int)valuelen,
+				(const char*)value);
+			doh->h2_bad = 1;
+			return 0;
+		}
+		doh->ctype_seen = 1;
+		/* RFC 8484 section 6, parameters after ';' are ignored */
+		doh->ctype_ok = (valuelen >= 23 && strncasecmp(
+			(const char*)value, "application/dns-message", 23) == 0
+			&& (valuelen == 23 || value[23] == ';' ||
+			value[23] == ' ' || value[23] == '\t'));
+	} else if(namelen == 3 && memcmp(name, "age", 3) == 0) {
+		/* RFC 8484 section 5.1, the TTLs are decreased by Age */
+		if(doh_h2_parse_num(value, valuelen, &n) && n >= 0)
+			doh->age = n;
+		else	verbose(VERB_ALGO, "DNS-over-HTTPS: ignored invalid "
+				"age: %.*s", (int)valuelen, (const char*)value);
+	}
+	return 0;
+}
+
+static int
+doh_h2_on_data_chunk(nghttp2_session* session, uint8_t ATTR_UNUSED(flags),
+	int32_t stream_id, const uint8_t* data, size_t len,
+	void* cb_arg)
+{
+	struct doh_query* doh = (struct doh_query*)
+		nghttp2_session_get_stream_user_data(session, stream_id);
+	if(!doh)
+		return 0;
+	/* RFC 8484 section 6: at most 65535 bytes */
+	if(len > sldns_buffer_remaining(doh->resp)) {
+		/* stop the server sending more: the stream closes with
+		 * CANCEL and the query fails. A nonzero return here would
+		 * be fatal for the whole session. */
+		if(!doh->resp_overflow) {
+			if(verbosity >= VERB_QUERY) {
+				char m[80];
+				snprintf(m, sizeof(m), "stream %d: response "
+					"larger than %d bytes, cancel it",
+					(int)stream_id, DOH_MAX_MESSAGE_SIZE);
+				doh_h2_log(VERB_QUERY, (struct doh_h2_conn*)
+					cb_arg, m);
+			}
+			(void)nghttp2_submit_rst_stream(session,
+				NGHTTP2_FLAG_NONE, stream_id, NGHTTP2_CANCEL);
+		}
+		doh->resp_overflow = 1;
+	} else	sldns_buffer_write(doh->resp, data, len);
+	return 0;
+}
+
+static int
+doh_h2_on_frame_recv(nghttp2_session* session, const nghttp2_frame* frame,
+	void* cb_arg)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)cb_arg;
+	hc->frames_in++;
+	/* the connection is alive, an outstanding PING has its answer */
+	comm_timer_disable(hc->ping_timer);
+	if((frame->hd.type == NGHTTP2_HEADERS ||
+		frame->hd.type == NGHTTP2_DATA) &&
+		(frame->hd.flags & NGHTTP2_FLAG_END_STREAM)) {
+		/* the response is complete only with END_STREAM */
+		struct doh_query* doh = (struct doh_query*)
+			nghttp2_session_get_stream_user_data(session,
+			frame->hd.stream_id);
+		if(doh)
+			doh->h2_end = 1;
+	}
+	if(frame->hd.type == NGHTTP2_SETTINGS &&
+		!(frame->hd.flags & NGHTTP2_FLAG_ACK)) {
+		/* the server's connection preface (RFC 9113 section 3.4)
+		 * is here; the connect timer stops in doh_h2_after_io */
+		hc->settings_in = 1;
+		if(verbosity >= VERB_ALGO) {
+			char m[64];
+			snprintf(m, sizeof(m), "peer SETTINGS, "
+				"MAX_CONCURRENT_STREAMS %u", (unsigned)
+				nghttp2_session_get_remote_settings(session,
+				NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS));
+			doh_h2_log(VERB_ALGO, hc, m);
+		}
+	} else if(frame->hd.type == NGHTTP2_GOAWAY) {
+		/* nghttp2 closes the streams above last_stream_id with
+		 * REFUSED_STREAM; those are sent again */
+		hc->goaway = 1;
+		if(verbosity >= VERB_QUERY) {
+			char m[80];
+			snprintf(m, sizeof(m), "GOAWAY received, "
+				"last_stream_id %d, error %u",
+				(int)frame->goaway.last_stream_id,
+				(unsigned)frame->goaway.error_code);
+			doh_h2_log(VERB_QUERY, hc, m);
+		}
+	}
+	return 0;
+}
+
+static int
+doh_h2_on_frame_send(nghttp2_session* session, const nghttp2_frame* frame,
+	void* cb_arg)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)cb_arg;
+	struct doh_query* doh;
+	if(frame->hd.type != NGHTTP2_HEADERS)
+		return 0;
+	doh = (struct doh_query*)nghttp2_session_get_stream_user_data(
+		session, frame->hd.stream_id);
+	if(!doh)
+		return 0;
+	doh->h2_sent = 1;
+	/* frames received after this show that the connection is alive */
+	doh->frames_at_send = hc->frames_in;
+#ifdef USE_DNSTAP
+	doh_dnstap_query(doh);
+#endif
+	/* on a warm connection the round trip starts when the request
+	 * goes out; a query that waited for the handshake counts it */
+	if(!doh->h2_cold && doh->sq)
+		doh->sq->last_sent_time = *hc->outnet->now_tv;
+	return 0;
+}
+
+static int
+doh_h2_on_stream_close(nghttp2_session* session, int32_t stream_id,
+	uint32_t error_code, void* cb_arg)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)cb_arg;
+	struct doh_query* doh = (struct doh_query*)
+		nghttp2_session_get_stream_user_data(session, stream_id);
+	int error = NETEVENT_NOERROR, requeue = 0;
+	if(!doh)
+		return 0;
+	if(error_code == NGHTTP2_REFUSED_STREAM && (!doh->h2_requeued ||
+		!doh->h2_sent)) {
+		/* RFC 9113 section 8.7: the server did not process it, so
+		 * it is safe to send again; once, and without an RTT
+		 * penalty. It happens after a GOAWAY, and when requests
+		 * went out before the server's SETTINGS were known. A
+		 * request that nghttp2 refused before it left (it was
+		 * still queued at a GOAWAY) does not use up the once. */
+		if(doh->h2_sent)
+			doh->h2_requeued = 1;
+		requeue = 1;
+		doh_h2_log(VERB_QUERY, hc, "stream refused, query is sent "
+			"again");
+	} else if(error_code != NGHTTP2_NO_ERROR) {
+		if(verbosity >= VERB_QUERY) {
+			char m[64];
+			snprintf(m, sizeof(m), "stream %d reset, error %u",
+				(int)stream_id, (unsigned)error_code);
+			doh_h2_log(VERB_QUERY, hc, m);
+		}
+		error = NETEVENT_CLOSED;
+	} else if(!doh->h2_end) {
+		/* RST_STREAM(NO_ERROR) before the end of the response,
+		 * RFC 9113 section 8.1: the body is not complete */
+		if(verbosity >= VERB_QUERY) {
+			char m[80];
+			snprintf(m, sizeof(m), "stream %d reset before the end "
+				"of the response", (int)stream_id);
+			doh_h2_log(VERB_QUERY, hc, m);
+		}
+		error = NETEVENT_CLOSED;
+	} else if(doh->http_status < 200 || doh->http_status > 299) {
+		if(verbosity >= VERB_QUERY) {
+			char m[64];
+			snprintf(m, sizeof(m), "stream %d: http status %d",
+				(int)stream_id, doh->http_status);
+			doh_h2_log(VERB_QUERY, hc, m);
+		}
+		error = NETEVENT_CLOSED;
+	} else if(doh->h2_bad) {
+		doh_h2_log(VERB_QUERY, hc, "malformed response headers");
+		error = NETEVENT_CLOSED;
+	} else {
+		/* doh_finish checks the rest, as for HTTP/1.1 */
+		sldns_buffer_flip(doh->resp);
+	}
+	/* the stream is closed, no reset; delivered from the timer */
+	doh_h2_detach(doh, 0);
+	doh_done_add(hc->outnet, doh, error, requeue);
+	return 0;
+}
+
+static int
+doh_h2_on_error(nghttp2_session* ATTR_UNUSED(session),
+	int ATTR_UNUSED(lib_error_code), const char* msg, size_t len,
+	void* cb_arg)
+{
+	if(verbosity >= VERB_ALGO) {
+		char m[256];
+		snprintf(m, sizeof(m), "nghttp2: %.*s", (int)len, msg);
+		doh_h2_log(VERB_ALGO, (struct doh_h2_conn*)cb_arg, m);
+	}
+	return 0;
+}
+
+/* ---- streams ---- */
+
+/** add a header to the nv array */
+static void
+doh_h2_nv(nghttp2_nv* nv, size_t* n, const char* name, const char* value)
+{
+	nv[*n].name = (uint8_t*)name;
+	nv[*n].namelen = strlen(name);
+	nv[*n].value = (uint8_t*)value;
+	nv[*n].valuelen = strlen(value);
+	nv[*n].flags = NGHTTP2_NV_FLAG_NONE;
+	(*n)++;
+}
+
+/** submit the query as a stream on an open connection; 0 on failure */
+static int
+doh_h2_submit(struct doh_h2_conn* hc, struct doh_query* doh)
+{
+	struct serviced_query* sq = doh->sq;
+	struct config_file* cfg = hc->outnet->cfg;
+	nghttp2_nv nva[8];
+	nghttp2_data_provider2 prd;
+	char auth[300], clen[16], ua[256];
+	int port = (int)ntohs(((struct sockaddr_in*)&hc->key.addr)->sin_port);
+	int32_t id;
+	size_t n = 0;
+	/* :authority is https://host[:port], the port left out when it is
+	 * 443, as the Host header on the HTTP/1.1 path; bracket an IPv6 literal */
+	if(port != UNBOUND_DNS_OVER_HTTPS_PORT)
+		id = snprintf(auth, sizeof(auth), (strchr(hc->key.tls_auth_name,
+			':')?"[%s]:%d":"%s:%d"), hc->key.tls_auth_name, port);
+	else	id = snprintf(auth, sizeof(auth), (strchr(
+			hc->key.tls_auth_name, ':')?"[%s]":"%s"),
+			hc->key.tls_auth_name);
+	if(id < 0 || id >= (int)sizeof(auth))
+		return 0;
+	snprintf(clen, sizeof(clen), "%u", (unsigned)doh->msglen);
+	doh_h2_nv(nva, &n, ":method", "POST");
+	doh_h2_nv(nva, &n, ":scheme", "https");
+	doh_h2_nv(nva, &n, ":authority", auth);
+	doh_h2_nv(nva, &n, ":path", sq->https_path);
+	/* RFC 8484 section 4.1 and 6 */
+	doh_h2_nv(nva, &n, "accept", "application/dns-message");
+	doh_h2_nv(nva, &n, "content-type", "application/dns-message");
+	/* some servers want content-length on a POST also with h2 */
+	doh_h2_nv(nva, &n, "content-length", clen);
+	if(cfg && !cfg->hide_http_user_agent) {
+		if(cfg->http_user_agent && cfg->http_user_agent[0])
+			snprintf(ua, sizeof(ua), "%s", cfg->http_user_agent);
+		else	snprintf(ua, sizeof(ua), "%s/%s", PACKAGE_NAME,
+				PACKAGE_VERSION);
+		doh_h2_nv(nva, &n, "user-agent", ua);
+	}
+	memset(&prd, 0, sizeof(prd));
+	prd.read_callback = doh_h2_read_body;
+	doh->msg_off = 0;
+	/* the stream user data is the query; nghttp2 copies the headers.
+	 * Beyond the server's MAX_CONCURRENT_STREAMS (100 until its
+	 * SETTINGS arrive) nghttp2 holds the HEADERS in its queue. */
+	id = nghttp2_submit_request2(hc->session, NULL, nva, n, &prd, doh);
+	if(id < 0) {
+		if(verbosity >= VERB_QUERY) {
+			char m[80];
+			snprintf(m, sizeof(m), "cannot submit request: %s",
+				nghttp2_strerror(id));
+			doh_h2_log(VERB_QUERY, hc, m);
+		}
+		return 0;
+	}
+	doh->stream_id = id;
+	if(verbosity >= VERB_QUERY) {
+		char a[128];
+		struct timeval* now = hc->outnet->now_tv;
+		addr_to_str(&sq->addr, sq->addrlen, a, sizeof(a));
+		verbose(VERB_QUERY, "DNS-over-HTTPS h2 POST https://%s%s "
+			"stream %d to %s port %d (%d on the connection, "
+			"deadline %d msec)", sq->tls_auth_name,
+			sq->https_path, (int)id, a, port, hc->num_queries,
+			(int)(doh->deadline.tv_sec - now->tv_sec)*1000 +
+			(int)(doh->deadline.tv_usec - now->tv_usec)/1000);
+	}
+	return 1;
+}
+
+/** submit an attached query; when that is not possible, the connection
+ * drains and the query is sent again on another one */
+static void
+doh_h2_submit_or_requeue(struct doh_h2_conn* hc, struct doh_query* doh)
+{
+	if(doh_h2_submit(hc, doh))
+		return;
+	doh_h2_drain(hc, "no new streams possible, drain");
+	doh_h2_detach(doh, 0);
+	if(!doh->h2_requeued) {
+		doh->h2_requeued = 1;
+		doh_done_add(hc->outnet, doh, NETEVENT_NOERROR, 1);
+	} else	doh_done_add(hc->outnet, doh, NETEVENT_CLOSED, 0);
+}
+
+/** attach a query to a connection; it is submitted when the connection
+ * is open. Returns 1; failures are delivered from the done list. */
+static int
+doh_h2_attach(struct doh_h2_conn* hc, struct doh_query* doh)
+{
+	if(!doh->resp) {
+		doh->resp = sldns_buffer_new(DOH_MAX_MESSAGE_SIZE);
+		if(!doh->resp) {
+			log_err("DNS-over-HTTPS: out of memory");
+			return 0;
+		}
+	}
+	sldns_buffer_clear(doh->resp);
+	doh->resp_overflow = 0;
+	doh->ctype_ok = 0;
+	doh->ctype_seen = 0;
+	doh->age = -1;
+	doh->http_status = 0;
+	doh->h2_block = 0;
+	doh->h2_bad = 0;
+	doh->h2_end = 0;
+	doh->h2_sent = 0;
+	doh->h2 = hc;
+	doh->pi = hc->pi;
+	doh->h2_next = NULL;
+	doh->h2_prev = hc->q_last;
+	if(hc->q_last)
+		hc->q_last->h2_next = doh;
+	else	hc->q_first = doh;
+	hc->q_last = doh;
+	hc->num_queries++;
+	comm_timer_disable(hc->idle_timer);
+	if(hc->state != doh_h2_open) {
+		/* waits for the handshake; the round trip includes it */
+		doh->h2_cold = 1;
+		doh->sq->last_sent_time = *hc->outnet->now_tv;
+		return 1;
+	}
+	doh->h2_cold = 0;
+	doh_h2_submit_or_requeue(hc, doh);
+	doh_h2_pump(hc);
+	return 1;
+}
+
+/* ---- connection I/O ---- */
+
+/** SSL_read calls per doh_h2_read: a server that sends faster than
+ * the frames are processed must not keep the worker in one callback */
+#define DOH_H2_READ_MAX 4
+
+/** read what SSL has and feed it to nghttp2. Returns 1 when it would
+ * block, 2 when it stopped at DOH_H2_READ_MAX reads with maybe more to
+ * read, 0 on error, -1 on end of stream. */
+static int
+doh_h2_read(struct doh_h2_conn* hc, int* want_write)
+{
+	uint8_t buf[16384];
+	int nread = 0;
+	while(1) {
+		int r, e;
+		ERR_clear_error();
+		r = SSL_read((SSL*)hc->ssl, buf, (int)sizeof(buf));
+		if(r > 0) {
+			nghttp2_ssize n = nghttp2_session_mem_recv2(
+				hc->session, buf, (size_t)r);
+			if(n < 0) {
+				if(verbosity >= VERB_QUERY) {
+					char m[80];
+					snprintf(m, sizeof(m), "protocol "
+						"error: %s",
+						nghttp2_strerror((int)n));
+					doh_h2_log(VERB_QUERY, hc, m);
+				}
+				return 0;
+			}
+			if(hc->state == doh_h2_dead)
+				return 0;
+			if(++nread >= DOH_H2_READ_MAX)
+				return 2;
+			continue;
+		}
+		e = SSL_get_error((SSL*)hc->ssl, r);
+		if(e == SSL_ERROR_WANT_READ)
+			return 1;
+		if(e == SSL_ERROR_WANT_WRITE) {
+			*want_write = 1;
+			return 1;
+		}
+		/* OpenSSL: no SSL_shutdown after these */
+		if(e == SSL_ERROR_SSL || e == SSL_ERROR_SYSCALL)
+			hc->ssl_fatal = 1;
+		if(e == SSL_ERROR_ZERO_RETURN ||
+			(e == SSL_ERROR_SYSCALL && ERR_peek_error() == 0))
+			return -1;
+		log_crypto_err_io("DNS-over-HTTPS h2: SSL_read", e);
+		return 0;
+	}
+}
+
+/** write what nghttp2 has. Returns 0 on error. */
+static int
+doh_h2_write(struct doh_h2_conn* hc, int* want_write)
+{
+	while(1) {
+		if(hc->out_off < hc->out_len) {
+			int r, e;
+			ERR_clear_error();
+			/* on WANT_WRITE it is retried with the same buffer
+			 * and length; the buffer only changes once it is
+			 * written in full */
+			r = SSL_write((SSL*)hc->ssl, hc->outbuf + hc->out_off,
+				(int)(hc->out_len - hc->out_off));
+			if(r > 0) {
+				hc->out_off += (size_t)r;
+				continue;
+			}
+			e = SSL_get_error((SSL*)hc->ssl, r);
+			if(e == SSL_ERROR_WANT_WRITE) {
+				*want_write = 1;
+				return 1;
+			}
+			if(e == SSL_ERROR_WANT_READ)
+				return 1; /* we always listen for read */
+			if(e == SSL_ERROR_SSL || e == SSL_ERROR_SYSCALL)
+				hc->ssl_fatal = 1;
+			log_crypto_err_io("DNS-over-HTTPS h2: SSL_write", e);
+			return 0;
+		}
+		hc->out_off = hc->out_len = 0;
+		while(hc->out_len < DOH_H2_OUT_FILL) {
+			const uint8_t* data;
+			nghttp2_ssize n = nghttp2_session_mem_send2(
+				hc->session, &data);
+			if(n < 0) {
+				if(verbosity >= VERB_QUERY) {
+					char m[80];
+					snprintf(m, sizeof(m), "nghttp2 "
+						"send: %s",
+						nghttp2_strerror((int)n));
+					doh_h2_log(VERB_QUERY, hc, m);
+				}
+				return 0;
+			}
+			if(n == 0)
+				break;
+			/* data is valid until the next mem_send2 call:
+			 * copy it, the buffer grows if it does not fit */
+			if(hc->out_len + (size_t)n > hc->out_cap) {
+				size_t cap = hc->out_len + (size_t)n;
+				uint8_t* nb = (uint8_t*)realloc(hc->outbuf,
+					cap);
+				if(!nb) {
+					log_err("DNS-over-HTTPS: out of "
+						"memory");
+					return 0;
+				}
+				hc->outbuf = nb;
+				hc->out_cap = cap;
+			}
+			memcpy(hc->outbuf + hc->out_len, data, (size_t)n);
+			hc->out_len += (size_t)n;
+		}
+		if(hc->out_len == 0)
+			return 1;
+	}
+}
+
+/** close the connection, with a GOAWAY when the session is up. Its
+ * queries, if any, fail. */
+static void
+doh_h2_close(struct doh_h2_conn* hc, const char* why)
+{
+	if(hc->state == doh_h2_dead)
+		return;
+	doh_h2_log(VERB_QUERY, hc, why);
+	if(hc->session && hc->ssl && !hc->ssl_fatal) {
+		int ww = 0;
+		/* best effort, the socket closes right after */
+		(void)nghttp2_session_terminate_session(hc->session,
+			NGHTTP2_NO_ERROR);
+		(void)doh_h2_write(hc, &ww);
+	}
+	doh_h2_kill(hc, NETEVENT_CLOSED);
+}
+
+/** the connection drains: requests that nghttp2 still holds in its
+ * queue (beyond the server's MAX_CONCURRENT_STREAMS) are taken off it
+ * and sent on another connection now. nghttp2 would refuse them only
+ * when a stream slot frees, maybe at a deadline. They never left, so
+ * that does not use up the one requeue. Not inside nghttp2 callbacks. */
+static void
+doh_h2_move_unsent(struct doh_h2_conn* hc)
+{
+	struct doh_query* doh, *next;
+	int n = 0;
+	for(doh = hc->q_first; doh; doh = next) {
+		next = doh->h2_next;
+		if(doh->h2_sent)
+			continue;
+		/* cancels the queued HEADERS, no frame goes out */
+		doh_h2_detach(doh, 1);
+		doh_done_add(hc->outnet, doh, NETEVENT_NOERROR, 1);
+		n++;
+	}
+	if(n && verbosity >= VERB_QUERY) {
+		char m[80];
+		snprintf(m, sizeof(m), "%d queued requests not sent, they go "
+			"to another connection", n);
+		doh_h2_log(VERB_QUERY, hc, m);
+	}
+}
+
+/** after I/O on an open or draining connection: decide what it does
+ * next. Not inside nghttp2 callbacks. */
+static void
+doh_h2_after_io(struct doh_h2_conn* hc, int want_write)
+{
+	if(hc->state == doh_h2_dead)
+		return;
+	/* the server's preface arrived, it is in time */
+	if(hc->settings_in && comm_timer_is_set(hc->connect_timer))
+		comm_timer_disable(hc->connect_timer);
+	/* new streams go to a new connection after a GOAWAY, or when the
+	 * stream ids run out (RFC 9113 section 5.1.1) */
+	if(hc->state == doh_h2_open) {
+		if(hc->goaway)
+			doh_h2_drain(hc, "drain after GOAWAY");
+		else if(!nghttp2_session_check_request_allowed(hc->session))
+			doh_h2_drain(hc, "drain, no new requests allowed");
+		else if(nghttp2_session_get_next_stream_id(hc->session) >
+			DOH_H2_LAST_STREAM_ID)
+			doh_h2_drain(hc, "drain, stream ids used up");
+		if(hc->state == doh_h2_draining)
+			doh_h2_move_unsent(hc);
+	}
+	if(hc->num_queries == 0) {
+		struct outside_network* outnet = hc->outnet;
+		if(hc->state == doh_h2_draining) {
+			doh_h2_close(hc, "drained, close");
+			return;
+		}
+		/* queries wait for a slot and this idle connection holds
+		 * one: give it up now, not after the idle timeout */
+		if(outnet->doh_wait_first &&
+			outnet->doh_num_active >= outnet->num_tcp) {
+			doh_h2_close(hc, "idle while queries wait for a slot, "
+				"close");
+			return;
+		}
+		if(!comm_timer_is_set(hc->idle_timer)) {
+			struct timeval tv;
+			int t = hc->outnet->https_upstream_idle_timeout;
+			tv.tv_sec = t/1000;
+			tv.tv_usec = (t%1000)*1000;
+			comm_timer_set(hc->idle_timer, &tv);
+		}
+	}
+	if(!nghttp2_session_want_read(hc->session) &&
+		!nghttp2_session_want_write(hc->session) &&
+		hc->out_off >= hc->out_len) {
+		/* the session ended, after a fatal error or GOAWAY */
+		doh_h2_log(VERB_QUERY, hc, "session ended");
+		doh_h2_kill(hc, NETEVENT_CLOSED);
+		return;
+	}
+	/* full duplex: always read, write when output is left */
+	if(hc->cp)
+		comm_point_listen_for_rw(hc->cp, 1,
+			want_write || hc->out_off < hc->out_len);
+}
+
+/** read, process and write on an open or draining connection; then
+ * decide what the connection does next. Not inside nghttp2 callbacks.
+ * A connection without SSL (the unit test) does no I/O here. */
+static void
+doh_h2_pump(struct doh_h2_conn* hc)
+{
+	int want_write = 0, more = 0, r;
+	if(!hc->session || (hc->state != doh_h2_open &&
+		hc->state != doh_h2_draining))
+		return;
+	if(hc->in_pump) {
+		hc->pump_again = 1;
+		return;
+	}
+	hc->in_pump = 1;
+	if(hc->ssl) do {
+		hc->pump_again = 0;
+		r = doh_h2_read(hc, &want_write);
+		more = (r == 2);
+		if(r == 0) {
+			doh_h2_log(VERB_QUERY, hc, "connection failed");
+			doh_h2_kill(hc, NETEVENT_CLOSED);
+			break;
+		}
+		if(r < 0) {
+			/* the server closed the connection; idle, that is
+			 * normal, else its queries fail */
+			if(hc->num_queries == 0)
+				doh_h2_log(VERB_QUERY, hc, "closed by peer");
+			else	doh_h2_log(VERB_QUERY, hc, "closed by peer "
+					"with streams open");
+			doh_h2_kill(hc, NETEVENT_CLOSED);
+			break;
+		}
+		/* a read can queue SETTINGS ACK, WINDOW_UPDATE, PING ACK
+		 * and RST_STREAM: always write after it */
+		if(!doh_h2_write(hc, &want_write)) {
+			doh_h2_log(VERB_QUERY, hc, "write failed");
+			doh_h2_kill(hc, NETEVENT_CLOSED);
+			break;
+		}
+	} while(hc->pump_again && hc->state != doh_h2_dead);
+	hc->in_pump = 0;
+	doh_h2_after_io(hc, want_write);
+	/* the read stopped at its limit: SSL may hold decrypted data that
+	 * no socket event announces, so continue from a timer, after
+	 * the other events of this worker. The delay is 1 usec, not 0:
+	 * mini_event does not update its clock between timer callbacks,
+	 * so a zero timer re-armed from its own callback is due again in
+	 * the same pass and the poll for the other events never runs. */
+	if(more && hc->state != doh_h2_dead) {
+		struct timeval tv;
+		memset(&tv, 0, sizeof(tv));
+		tv.tv_usec = 1;
+		comm_timer_set(hc->read_timer, &tv);
+	}
+}
+
+/** start the nghttp2 client session after h2 was negotiated, and
+ * submit the queries that waited. Returns 0 on failure. */
+static int
+doh_h2_session_start(struct doh_h2_conn* hc)
+{
+	nghttp2_session_callbacks* cbs;
+	nghttp2_settings_entry iv[2];
+	nghttp2_mem mem;
+	struct doh_query* doh, *next;
+	int r;
+	memset(&mem, 0, sizeof(mem));
+	mem.mem_user_data = hc;
+	mem.malloc = doh_h2_malloc;
+	mem.free = doh_h2_free;
+	mem.calloc = doh_h2_calloc;
+	mem.realloc = doh_h2_realloc;
+	if(nghttp2_session_callbacks_new(&cbs) != 0)
+		return 0;
+	nghttp2_session_callbacks_set_on_begin_headers_callback(cbs,
+		doh_h2_on_begin_headers);
+	nghttp2_session_callbacks_set_on_header_callback(cbs,
+		doh_h2_on_header);
+	nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cbs,
+		doh_h2_on_data_chunk);
+	nghttp2_session_callbacks_set_on_frame_recv_callback(cbs,
+		doh_h2_on_frame_recv);
+	nghttp2_session_callbacks_set_on_frame_send_callback(cbs,
+		doh_h2_on_frame_send);
+	nghttp2_session_callbacks_set_on_stream_close_callback(cbs,
+		doh_h2_on_stream_close);
+	nghttp2_session_callbacks_set_error_callback2(cbs, doh_h2_on_error);
+	/* nghttp2 copies the allocator */
+	r = nghttp2_session_client_new3(&hc->session, cbs, hc, NULL, &mem);
+	nghttp2_session_callbacks_del(cbs);
+	if(r != 0) {
+		hc->session = NULL;
+		return 0;
+	}
+	/* no server push; and no server initiated streams at all */
+	iv[0].settings_id = NGHTTP2_SETTINGS_ENABLE_PUSH;
+	iv[0].value = 0;
+	iv[1].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
+	iv[1].value = 0;
+	if(nghttp2_submit_settings(hc->session, NGHTTP2_FLAG_NONE, iv, 2)
+		!= 0)
+		return 0;
+	hc->state = doh_h2_open;
+	for(doh = hc->q_first; doh; doh = next) {
+		next = doh->h2_next;
+		doh_h2_submit_or_requeue(hc, doh);
+	}
+	return 1;
+}
+
+/** the server did not negotiate h2: remember it, close the probe
+ * connection, and send its queries with HTTP/1.1. No infra penalty. */
+static void
+doh_h2_fallback_h1(struct doh_h2_conn* hc, const char* alpn)
+{
+	struct outside_network* outnet = hc->outnet;
+	if(verbosity >= VERB_QUERY) {
+		char m[128];
+		snprintf(m, sizeof(m), "ALPN '%s', no h2: use HTTP/1.1 for "
+			"%d seconds", alpn, DOH_H1_ONLY_SECS);
+		doh_h2_log(VERB_QUERY, hc, m);
+	}
+	doh_h1_only_set(hc);
+	while(hc->q_first) {
+		struct doh_query* doh = hc->q_first;
+		doh_h2_detach(doh, 0);
+		/* dispatched from the done timer, after this connection
+		 * is freed and its slot is free again */
+		doh_done_add(outnet, doh, NETEVENT_NOERROR, 1);
+	}
+	doh_h2_kill(hc, NETEVENT_CLOSED);
+}
+
+/** TLS handshake done: check the peer as netevent's ssl_handshake does,
+ * then look at the ALPN result */
+static void
+doh_h2_handshake_done(struct doh_h2_conn* hc)
+{
+	SSL* ssl = (SSL*)hc->ssl;
+	const unsigned char* alpn = NULL;
+	unsigned int alpnlen = 0;
+	char a[32];
+	if((SSL_get_verify_mode(ssl)&SSL_VERIFY_PEER)) {
+#ifdef HAVE_SSL_GET1_PEER_CERTIFICATE
+		X509* x = SSL_get1_peer_certificate(ssl);
+#else
+		X509* x = SSL_get_peer_certificate(ssl);
+#endif
+		if(!x) {
+			doh_h2_log(VERB_QUERY, hc, "SSL connection failed: "
+				"no peer certificate");
+			doh_h2_kill(hc, NETEVENT_CLOSED);
+			return;
+		}
+		X509_free(x);
+		if(SSL_get_verify_result(ssl) != X509_V_OK) {
+			if(verbosity >= VERB_QUERY) {
+				char m[200];
+				snprintf(m, sizeof(m), "SSL connection "
+					"failed: certificate verify failed: "
+					"%s", X509_verify_cert_error_string(
+					SSL_get_verify_result(ssl)));
+				doh_h2_log(VERB_QUERY, hc, m);
+			}
+			doh_h2_kill(hc, NETEVENT_CLOSED);
+			return;
+		}
+	}
+	/* the connect timer runs on until the server's SETTINGS arrive,
+	 * a server that sends nothing after the handshake is closed at
+	 * https-upstream-connect-timeout too */
+	SSL_get0_alpn_selected(ssl, &alpn, &alpnlen);
+	if(alpnlen >= sizeof(a))
+		alpnlen = sizeof(a)-1;
+	if(alpnlen)
+		memcpy(a, alpn, alpnlen);
+	a[alpnlen] = 0;
+	if(alpnlen != 2 || memcmp(a, "h2", 2) != 0) {
+		doh_h2_fallback_h1(hc, a);
+		return;
+	}
+	/* RFC 9113 section 9.2: HTTP/2 over TLS needs TLS 1.2 or later.
+	 * A connection failure, as a bad certificate: no HTTP/1.1 either,
+	 * a server that picks h2 over old TLS is not trusted to do better
+	 * with HTTP/1.1 */
+	if(SSL_version(ssl) < TLS1_2_VERSION) {
+		char m[96];
+		snprintf(m, sizeof(m), "ALPN h2 over %s, HTTP/2 needs TLS 1.2 "
+			"or later, connection failed", SSL_get_version(ssl));
+		doh_h2_log(VERB_OPS, hc, m);
+		doh_h2_kill(hc, NETEVENT_CLOSED);
+		return;
+	}
+	if(verbosity >= VERB_QUERY) {
+		char m[80];
+		snprintf(m, sizeof(m), "connected, %s, ALPN h2, %d queries "
+			"waiting", SSL_get_version(ssl), hc->num_queries);
+		doh_h2_log(VERB_QUERY, hc, m);
+	}
+	if(!doh_h2_session_start(hc)) {
+		log_err("DNS-over-HTTPS: could not start the nghttp2 session");
+		doh_h2_kill(hc, NETEVENT_CLOSED);
+		return;
+	}
+	doh_h2_pump(hc);
+}
+
+int
+doh_h2_io_cb(struct comm_point* ATTR_UNUSED(c), void* arg, int error,
+	struct comm_reply* ATTR_UNUSED(rep))
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)arg;
+	if(hc->state == doh_h2_dead)
+		return 0;
+	if(error != NETEVENT_NOERROR) {
+		doh_h2_kill(hc, NETEVENT_CLOSED);
+		return 0;
+	}
+	if(hc->state == doh_h2_connecting) {
+		int err = 0;
+		socklen_t len = (socklen_t)sizeof(err);
+		/* pending error of the nonblocking connect, as in
+		 * util/netevent.c comm_point_tcp_handle_write */
+		if(getsockopt(hc->fd, SOL_SOCKET, SO_ERROR, (void*)&err,
+			&len) < 0) {
+#ifndef USE_WINSOCK
+			err = errno;
+#else
+			err = WSAGetLastError();
+#endif
+		}
+#ifndef USE_WINSOCK
+#if defined(EINPROGRESS) && defined(EWOULDBLOCK)
+		if(err == EINPROGRESS || err == EWOULDBLOCK)
+			return 0; /* not yet */
+#endif
+#else /* USE_WINSOCK */
+		if(err == WSAEINPROGRESS)
+			return 0; /* not yet */
+		if(err == WSAEWOULDBLOCK) {
+			ub_winsock_tcp_wouldblock(comm_point_internal(hc->cp),
+				UB_EV_WRITE);
+			return 0;
+		}
+#endif /* USE_WINSOCK */
+		if(err != 0) {
+			if(verbosity >= VERB_QUERY) {
+				char m[128];
+				snprintf(m, sizeof(m), "connect failed: %s",
+#ifndef USE_WINSOCK
+					strerror(err)
+#else
+					wsa_strerror(err)
+#endif
+					);
+				doh_h2_log(VERB_QUERY, hc, m);
+			}
+			doh_h2_kill(hc, NETEVENT_CLOSED);
+			return 0;
+		}
+		hc->state = doh_h2_handshake;
+	}
+	if(hc->state == doh_h2_handshake) {
+		int r, e;
+		ERR_clear_error();
+		r = SSL_do_handshake((SSL*)hc->ssl);
+		if(r != 1) {
+			e = SSL_get_error((SSL*)hc->ssl, r);
+			if(e == SSL_ERROR_WANT_READ) {
+				comm_point_listen_for_rw(hc->cp, 1, 0);
+				return 0;
+			}
+			if(e == SSL_ERROR_WANT_WRITE) {
+				comm_point_listen_for_rw(hc->cp, 0, 1);
+				return 0;
+			}
+			if(verbosity >= VERB_QUERY)
+				log_crypto_err_io("DNS-over-HTTPS h2: SSL "
+					"handshake failed", e);
+			doh_h2_kill(hc, NETEVENT_CLOSED);
+			return 0;
+		}
+		doh_h2_handshake_done(hc);
+		return 0;
+	}
+	doh_h2_pump(hc);
+	return 0;
+}
+
+void
+doh_h2_connect_timer_cb(void* arg)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)arg;
+	if(hc->state == doh_h2_connecting || hc->state == doh_h2_handshake) {
+		doh_h2_log(VERB_QUERY, hc, "connect and TLS handshake timed "
+			"out");
+		doh_h2_kill(hc, NETEVENT_TIMEOUT);
+		return;
+	}
+	/* RFC 9113 section 3.4: the server sends SETTINGS first. One
+	 * that is silent after the handshake fails its streams now, so
+	 * the iterator tries other servers. */
+	if((hc->state == doh_h2_open || hc->state == doh_h2_draining) &&
+		!hc->settings_in) {
+		doh_h2_log(VERB_QUERY, hc, "no SETTINGS from the server "
+			"after the TLS handshake, timed out");
+		doh_h2_kill(hc, NETEVENT_TIMEOUT);
+	}
+}
+
+void
+doh_h2_idle_timer_cb(void* arg)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)arg;
+	if(hc->num_queries > 0 || hc->state != doh_h2_open)
+		return;
+	doh_h2_close(hc, "idle timeout, close");
+}
+
+void
+doh_h2_read_timer_cb(void* arg)
+{
+	/* continue a read that stopped at DOH_H2_READ_MAX */
+	doh_h2_pump((struct doh_h2_conn*)arg);
+}
+
+/** a stream passed its deadline and nothing came back since it was
+ * sent: send a PING, unless one is out already. If no frame at all
+ * comes back within max(https-upstream-connect-timeout, 1000) msec,
+ * the connection is silent and doh_h2_ping_timer_cb closes it. */
+static void
+doh_h2_ping(struct doh_h2_conn* hc)
+{
+	struct timeval tv;
+	int t = hc->outnet->https_upstream_connect_timeout;
+	if(!hc->session || (hc->state != doh_h2_open &&
+		hc->state != doh_h2_draining) ||
+		comm_timer_is_set(hc->ping_timer))
+		return;
+	if(nghttp2_submit_ping(hc->session, NGHTTP2_FLAG_NONE, NULL) != 0)
+		return;
+	if(t < 1000)
+		t = 1000;
+	tv.tv_sec = t/1000;
+	tv.tv_usec = (t%1000)*1000;
+	comm_timer_set(hc->ping_timer, &tv);
+	if(verbosity >= VERB_QUERY) {
+		char m[80];
+		snprintf(m, sizeof(m), "nothing received since the request, "
+			"PING, wait %d msec", t);
+		doh_h2_log(VERB_QUERY, hc, m);
+	}
+}
+
+void
+doh_h2_ping_timer_cb(void* arg)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)arg;
+	if(hc->state != doh_h2_open && hc->state != doh_h2_draining)
+		return;
+	/* no frame at all since the PING (a frame stops this timer):
+	 * the connection is silent. Close it; its queries fail and the
+	 * iterator tries other servers */
+	log_addr(VERB_QUERY, "DNS-over-HTTPS h2 connection silent since the "
+		"request, close it, to", &hc->key.addr, hc->key.addrlen);
+	doh_h2_kill(hc, NETEVENT_TIMEOUT);
+}
+
+/** open a new connection to the server of the serviced query and put it
+ * in the pool. It takes a DoH slot. Returns NULL on failure. */
+static struct doh_h2_conn*
+doh_h2_conn_create(struct outside_network* outnet, struct serviced_query* sq)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)calloc(1, sizeof(*hc));
+	struct timeval tv;
+	int fd;
+	if(!hc) {
+		log_err("DNS-over-HTTPS: out of memory");
+		return NULL;
+	}
+	hc->outnet = outnet;
+	hc->fd = -1;
+	doh_h2_key_set(&hc->key, sq);
+	hc->key.tls_auth_name = strdup(sq->tls_auth_name);
+	hc->node.key = &hc->key;
+	hc->out_cap = 16384;
+	hc->outbuf = (uint8_t*)malloc(hc->out_cap);
+	hc->connect_timer = comm_timer_create(outnet->base,
+		doh_h2_connect_timer_cb, hc);
+	hc->idle_timer = comm_timer_create(outnet->base,
+		doh_h2_idle_timer_cb, hc);
+	hc->read_timer = comm_timer_create(outnet->base,
+		doh_h2_read_timer_cb, hc);
+	hc->ping_timer = comm_timer_create(outnet->base,
+		doh_h2_ping_timer_cb, hc);
+	if(!hc->key.tls_auth_name || !hc->outbuf || !hc->connect_timer ||
+		!hc->idle_timer || !hc->read_timer || !hc->ping_timer) {
+		log_err("DNS-over-HTTPS: out of memory");
+		goto fail;
+	}
+	fd = outnet_get_tcp_fd(&sq->addr, sq->addrlen, outnet->tcp_mss,
+		outnet->ip_dscp, 1);
+	if(fd == -1)
+		goto fail;
+	/* the outgoing-interface, as for DNS-over-TLS */
+	if(!outnet_bind_outgoing_tcp(outnet, &sq->addr, sq->addrlen, fd,
+		&hc->pi))
+		goto fail; /* it closed fd */
+	fd_set_nonblock(fd);
+	if(!outnet_tcp_connect(fd, &sq->addr, sq->addrlen))
+		goto fail; /* it closed fd */
+	hc->cp = comm_point_create_raw(outnet->base, fd, 1, doh_h2_io_cb, hc);
+	if(!hc->cp) {
+		log_err("DNS-over-HTTPS: out of memory");
+		sock_close(fd);
+		goto fail;
+	}
+	/* SNI and host name verification as on the HTTP/1.1 path; the SSL is
+	 * owned here, a raw comm point does not free it */
+	if(!setup_comm_ssl(hc->cp, outnet, fd, hc->key.tls_auth_name)) {
+		hc->ssl = hc->cp->ssl;
+		hc->cp->ssl = NULL;
+		/* take the fd out of the event base before closing it */
+		comm_point_delete(hc->cp);
+		hc->cp = NULL;
+		sock_close(fd);
+		goto fail;
+	}
+	hc->ssl = hc->cp->ssl;
+	hc->cp->ssl = NULL;
+	/* only this SSL offers h2 and http/1.1, not the shared SSL_CTX */
+	if(!outgoing_ssl_alpn_doh(hc->ssl)) {
+		comm_point_delete(hc->cp);
+		hc->cp = NULL;
+		sock_close(fd);
+		goto fail;
+	}
+	hc->fd = fd;
+	hc->state = doh_h2_connecting;
+	outnet->doh_num_active++;
+	hc->all_next = outnet->doh_h2_all;
+	if(outnet->doh_h2_all)
+		outnet->doh_h2_all->all_prev = hc;
+	outnet->doh_h2_all = hc;
+	(void)rbtree_insert(outnet->doh_h2_pool, &hc->node);
+	hc->in_tree = 1;
+	tv.tv_sec = outnet->https_upstream_connect_timeout/1000;
+	tv.tv_usec = (outnet->https_upstream_connect_timeout%1000)*1000;
+	comm_timer_set(hc->connect_timer, &tv);
+	doh_h2_log(VERB_QUERY, hc, "new connection, offer ALPN h2");
+	return hc;
+fail:
+	if(hc->ssl)
+		SSL_free((SSL*)hc->ssl);
+	comm_point_delete(hc->cp);
+	comm_timer_delete(hc->connect_timer);
+	comm_timer_delete(hc->idle_timer);
+	comm_timer_delete(hc->read_timer);
+	comm_timer_delete(hc->ping_timer);
+	free(hc->outbuf);
+	free(hc->key.tls_auth_name);
+	free(hc);
+	return NULL;
+}
+
+/** close one open HTTP/2 connection that has no queries, so that its
+ * slot frees up (when the done timer frees it), as reuse_tcp closes its
+ * oldest stream when the pool is full. Returns 0 if there is none. */
+static int
+doh_h2_close_idle(struct outside_network* outnet)
+{
+	struct doh_h2_conn* hc;
+	for(hc = outnet->doh_h2_all; hc; hc = hc->all_next) {
+		if(hc->state == doh_h2_open && hc->num_queries == 0) {
+			doh_h2_close(hc, "idle, slot needed for another "
+				"server, close");
+			return 1;
+		}
+	}
+	return 0;
+}
+
+#endif /* USE_DOH_UPSTREAM_H2 */
+
+void
+outnet_doh_drain_all(struct outside_network* outnet)
+{
+#ifdef USE_DOH_UPSTREAM_H2
+	/* new queries open new connections, with the current SSL_CTX;
+	 * the streams in flight finish on the old ones. Connections that
+	 * are still connecting are left to finish, their queries too.
+	 * Closed connections are freed later, from doh_done_timer, and
+	 * the unsent queries are dispatched again from there, so the
+	 * list does not change under this loop. */
+	struct doh_h2_conn* hc, *next;
+	for(hc = outnet->doh_h2_all; hc; hc = next) {
+		next = hc->all_next;
+		if(hc->state != doh_h2_open)
+			continue;
+		doh_h2_drain(hc, "drain, the TLS configuration changed");
+		doh_h2_move_unsent(hc);
+		if(hc->num_queries == 0)
+			doh_h2_close(hc, "drained, close");
+	}
+#else
+	(void)outnet;
+#endif
+}
+
+#ifdef USE_DOH_UPSTREAM_H2
+/** memory of the HTTP/2 connections and the h1-only list */
+static size_t
+doh_h2_get_mem(struct outside_network* outnet)
+{
+	struct doh_h2_conn* hc;
+	size_t s = 0;
+	for(hc = outnet->doh_h2_all; hc; hc = hc->all_next) {
+		s += sizeof(*hc) + strlen(hc->key.tls_auth_name) + 1;
+		s += hc->out_cap + hc->mem;
+		s += comm_point_get_mem(hc->cp);
+		s += comm_timer_get_mem(hc->connect_timer);
+		s += comm_timer_get_mem(hc->idle_timer);
+		s += comm_timer_get_mem(hc->read_timer);
+		s += comm_timer_get_mem(hc->ping_timer);
+	}
+	if(outnet->doh_h1_only)
+		s += outnet->doh_h1_only->count * (sizeof(struct doh_h1_only)
+			+ 64);
+	return s;
+}
+
+/** free an h1-only entry, for traverse_postorder */
+static void
+doh_h1_only_node_del(rbnode_type* node, void* ATTR_UNUSED(arg))
+{
+	struct doh_h1_only* e = (struct doh_h1_only*)node;
+	free(e->key.tls_auth_name);
+	free(e);
+}
+
+/* Unit test entry points: an HTTP/2 connection without socket or SSL,
+ * whose bytes the test moves to and from an nghttp2 server session. */
+
+struct doh_h2_conn*
+doh_h2_test_conn_new(struct outside_network* outnet,
+	struct serviced_query* sq)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)calloc(1, sizeof(*hc));
+	if(!hc)
+		return NULL;
+	hc->outnet = outnet;
+	hc->fd = -1;
+	doh_h2_key_set(&hc->key, sq);
+	hc->key.tls_auth_name = strdup(sq->tls_auth_name);
+	hc->node.key = &hc->key;
+	hc->connect_timer = comm_timer_create(outnet->base,
+		doh_h2_connect_timer_cb, hc);
+	hc->idle_timer = comm_timer_create(outnet->base,
+		doh_h2_idle_timer_cb, hc);
+	hc->read_timer = comm_timer_create(outnet->base,
+		doh_h2_read_timer_cb, hc);
+	hc->ping_timer = comm_timer_create(outnet->base,
+		doh_h2_ping_timer_cb, hc);
+	if(!hc->key.tls_auth_name || !hc->connect_timer || !hc->idle_timer ||
+		!hc->read_timer || !hc->ping_timer) {
+		comm_timer_delete(hc->connect_timer);
+		comm_timer_delete(hc->idle_timer);
+		comm_timer_delete(hc->read_timer);
+		comm_timer_delete(hc->ping_timer);
+		free(hc->key.tls_auth_name);
+		free(hc);
+		return NULL;
+	}
+	hc->state = doh_h2_handshake;
+	hc->all_next = outnet->doh_h2_all;
+	if(outnet->doh_h2_all)
+		outnet->doh_h2_all->all_prev = hc;
+	outnet->doh_h2_all = hc;
+	(void)rbtree_insert(outnet->doh_h2_pool, &hc->node);
+	hc->in_tree = 1;
+	return hc;
+}
+
+int
+doh_h2_test_attach(struct doh_h2_conn* hc, struct doh_query* doh)
+{
+	return doh_h2_attach(hc, doh);
+}
+
+int
+doh_h2_test_open(struct doh_h2_conn* hc)
+{
+	if(!doh_h2_session_start(hc))
+		return 0;
+	doh_h2_after_io(hc, 0);
+	return 1;
+}
+
+int
+doh_h2_test_recv(struct doh_h2_conn* hc, const uint8_t* data, size_t len)
+{
+	nghttp2_ssize n;
+	if(hc->state == doh_h2_dead)
+		return 0;
+	n = nghttp2_session_mem_recv2(hc->session, data, len);
+	if(n < 0) {
+		doh_h2_kill(hc, NETEVENT_CLOSED);
+		return 0;
+	}
+	doh_h2_after_io(hc, 0);
+	return 1;
+}
+
+long
+doh_h2_test_send(struct doh_h2_conn* hc, const uint8_t** data)
+{
+	if(hc->state == doh_h2_dead || !hc->session)
+		return 0;
+	return (long)nghttp2_session_mem_send2(hc->session, data);
+}
+
+void
+doh_h2_test_cancel(struct doh_query* doh)
+{
+	struct doh_h2_conn* hc = doh->h2;
+	doh_h2_detach(doh, 1);
+	if(hc && hc->session && hc->state != doh_h2_dead)
+		doh_h2_after_io(hc, 0);
+}
+
+void
+doh_h2_test_conn_free(struct doh_h2_conn* hc)
+{
+	/* the test unlinks its queries first */
+	hc->state = doh_h2_dead;
+	doh_h2_conn_free(hc);
+}
+
+void
+doh_h2_test_h1_only_set(struct doh_h2_conn* hc)
+{
+	doh_h1_only_set(hc);
+}
+
+int
+doh_h2_test_h1_only(struct outside_network* outnet,
+	struct serviced_query* sq)
+{
+	return doh_h1_only_check(outnet, sq);
+}
+#endif /* USE_DOH_UPSTREAM_H2 */
+
+/** true if the waiting query can start now: a free slot, or a pooled
+ * HTTP/2 connection to its server */
+static int
+doh_can_start(struct outside_network* outnet, struct doh_query* doh)
+{
+	if(outnet->doh_num_active < outnet->num_tcp)
+		return 1;
+#ifdef USE_DOH_UPSTREAM_H2
+	if(!doh_h1_only_check(outnet, doh->sq) &&
+		doh_h2_pool_find(outnet, doh->sq))
+		return 1;
+#else
+	(void)doh;
+#endif
+	return 0;
+}
+
+/** start a doh query: on the pooled HTTP/2 connection to its server, on
+ * a new connection when a slot is free, else on the wait list. With
+ * HTTP/1.1 (no h2 support, or an h1-only server) every query takes a
+ * slot. from_wait: the query comes from the wait list, other waiters
+ * do not go first. Returns 0 on failure. */
+static int
+doh_dispatch(struct doh_query* doh, int from_wait)
+{
+	struct outside_network* outnet = doh->outnet;
+	int slot = outnet->doh_num_active < outnet->num_tcp &&
+		(from_wait || !outnet->doh_wait_first);
+	log_assert(doh->sq && !doh->h2 && !doh->cp && !doh->on_wait_list &&
+		!doh->on_done_list);
+#ifdef USE_DOH_UPSTREAM_H2
+	if(!doh_h1_only_check(outnet, doh->sq)) {
+		struct doh_h2_conn* hc = doh_h2_pool_find(outnet, doh->sq);
+		if(!hc && slot) {
+			hc = doh_h2_conn_create(outnet, doh->sq);
+			if(!hc)
+				return 0;
+		}
+		if(hc)
+			return doh_h2_attach(hc, doh);
+	}
+#endif
+	if(slot)
+		return doh_start(doh);
+	doh_wait_add(outnet, doh);
+#ifdef USE_DOH_UPSTREAM_H2
+	/* an idle HTTP/2 connection gives up its slot for the waiter */
+	if(outnet->doh_num_active >= outnet->num_tcp)
+		(void)doh_h2_close_idle(outnet);
+#endif
+	return 1;
+}
+
+void
+doh_done_timer_cb(void* arg)
+{
+	struct outside_network* outnet = (struct outside_network*)arg;
+	struct doh_query* doh;
+#ifdef USE_DOH_UPSTREAM_H2
+	/* free dead connections first; that frees their slots for the
+	 * queries that are dispatched again below */
+	if(doh_h2_free_dead(outnet))
+		doh_schedule_start(outnet);
+#endif
+	doh = outnet->doh_done_first;
+	if(!doh)
+		return;
+	doh_done_unlink(outnet, doh);
+	/* one per run; the rest after this one, on a clean stack, so that
+	 * a delivery that starts or deletes queries is safe */
+	if(outnet->doh_done_first) {
+		struct timeval tv;
+		memset(&tv, 0, sizeof(tv));
+		comm_timer_set(outnet->doh_done_timer, &tv);
+	}
+	if(doh->done_requeue) {
+		doh->done_requeue = 0;
+		if(!doh_dispatch(doh, 1))
+			doh_finish(doh, NETEVENT_CLOSED);
+		return;
+	}
+	doh_finish(doh, doh->done_error);
+}
+
+/** Send serviced query over DNS-over-HTTPS, return false on initial
+ * failure */
+static int
+serviced_doh_send(struct serviced_query* sq, sldns_buffer* buff)
+{
+	struct outside_network* outnet = sq->outnet;
+	struct doh_query* doh;
+	struct timeval tv;
+	int vs, rtt, timeout;
+	uint8_t edns_lame_known;
+	size_t reqsize;
+	if(outnet->want_to_quit)
+		return 0;
+	if(!sq->tls_auth_name || !outnet->sslctx || outnet->num_tcp == 0) {
+		log_addr(VERB_OPS, "DNS-over-HTTPS needs a TLS authentication "
+			"name, an SSL context and outgoing-num-tcp > 0 (with "
+			"do-tcp: yes); not sent to", &sq->addr, sq->addrlen);
+		return 0;
+	}
+#ifdef HAVE_SSL
+	if(!(SSL_CTX_get_verify_mode((SSL_CTX*)outnet->sslctx)&
+		SSL_VERIFY_PEER)) {
+		log_err("DNS-over-HTTPS needs tls-cert-bundle or "
+			"tls-system-cert, to verify the server");
+		return 0;
+	}
+#endif
+	if(!infra_host(outnet->infra, &sq->addr, sq->addrlen, sq->zone,
+		sq->zonelen, *outnet->now_secs, &vs, &edns_lame_known, &rtt))
+		return 0;
+	sq->last_rtt = rtt;
+	sq->status = serviced_query_DOH;
+	/* EDNS and padding; the ID is already 0, as RFC 8484 section 4.1
+	 * recommends, and this path never assigns one */
+	serviced_encode(sq, buff, vs != -1);
+	sq->last_sent_time = *outnet->now_tv;
+	/* the same timeout as DNS-over-TLS, capped so that a query never
+	 * waits more than twice the tcp-auth-query-timeout */
+	timeout = rtt;
+	if(rtt >= UNKNOWN_SERVER_NICENESS &&
+		rtt < outnet->tcp_auth_query_timeout)
+		timeout = outnet->tcp_auth_query_timeout;
+	if(timeout > 2*outnet->tcp_auth_query_timeout)
+		timeout = 2*outnet->tcp_auth_query_timeout;
+
+	doh = (struct doh_query*)calloc(1, sizeof(*doh));
+	if(!doh) {
+		log_err("DNS-over-HTTPS: out of memory");
+		return 0;
+	}
+	doh->outnet = outnet;
+	doh->age = -1;
+	reqsize = sldns_buffer_limit(buff) + 512 + strlen(sq->tls_auth_name) +
+		strlen(sq->https_path) + ((outnet->cfg &&
+		outnet->cfg->http_user_agent)?
+		strlen(outnet->cfg->http_user_agent):0);
+	doh->req = sldns_buffer_new(reqsize);
+	doh->timer = comm_timer_create(outnet->base, doh_timer_cb, doh);
+	doh->connect_timer = comm_timer_create(outnet->base,
+		doh_connect_timer_cb, doh);
+	doh->fail_timer = comm_timer_create(outnet->base, doh_fail_timer_cb,
+		doh);
+	if(!doh->req || !doh->timer || !doh->connect_timer ||
+		!doh->fail_timer) {
+		log_err("DNS-over-HTTPS: out of memory");
+		comm_timer_delete(doh->timer);
+		comm_timer_delete(doh->connect_timer);
+		comm_timer_delete(doh->fail_timer);
+		sldns_buffer_free(doh->req);
+		free(doh);
+		return 0;
+	}
+	if(!doh_build_request(doh->req, sq->tls_auth_name,
+		(int)ntohs(((struct sockaddr_in*)&sq->addr)->sin_port),
+		sq->https_path,
+		sldns_buffer_begin(buff), sldns_buffer_limit(buff),
+		outnet->cfg)) {
+		log_err("DNS-over-HTTPS: could not build the request for "
+			"https://%s%s", sq->tls_auth_name, sq->https_path);
+		comm_timer_delete(doh->timer);
+		comm_timer_delete(doh->connect_timer);
+		comm_timer_delete(doh->fail_timer);
+		sldns_buffer_free(doh->req);
+		free(doh);
+		return 0;
+	}
+	/* the DNS message is the end of the request, the HTTP/2 body */
+	doh->msglen = sldns_buffer_limit(buff);
+	doh->msg = sldns_buffer_at(doh->req, sldns_buffer_limit(doh->req) -
+		doh->msglen);
+	doh->sq = sq;
+	sq->pending = doh;
+	doh_all_link(outnet, doh);
+	/* absolute deadline; time on the wait list counts against it */
+	doh->deadline = *outnet->now_tv;
+	doh->deadline.tv_sec += timeout/1000;
+	doh->deadline.tv_usec += (timeout%1000)*1000;
+	if(doh->deadline.tv_usec >= 1000000) {
+		doh->deadline.tv_sec++;
+		doh->deadline.tv_usec -= 1000000;
+	}
+	tv.tv_sec = timeout/1000;
+	tv.tv_usec = (timeout%1000)*1000;
+	comm_timer_set(doh->timer, &tv);
+
+	if(!doh_dispatch(doh, 0)) {
+		doh->sq = NULL;
+		sq->pending = NULL;
+		doh_query_free(doh);
+		return 0;
+	}
+	return 1;
+}
+
 /* see if packet is edns malformed; got zeroes at start.
  * This is from servers that return malformed packets to EDNS0 queries,
  * but they return good packets for nonEDNS0 queries.
@@ -3543,7 +6327,8 @@ struct serviced_query*
 outnet_serviced_query(struct outside_network* outnet,
 	struct query_info* qinfo, uint16_t flags, int dnssec, int want_dnssec,
 	int nocaps, int check_ratelimit, int tcp_upstream, int ssl_upstream,
-	char* tls_auth_name, struct sockaddr_storage* addr, socklen_t addrlen,
+	char* tls_auth_name, char* https_path,
+	struct sockaddr_storage* addr, socklen_t addrlen,
 	uint8_t* zone, size_t zonelen, struct module_qstate* qstate,
 	comm_point_callback_type* callback, void* callback_arg,
 	sldns_buffer* buff, struct module_env* env, int* was_ratelimited,
@@ -3556,6 +6341,23 @@ outnet_serviced_query(struct outside_network* outnet,
 	struct edns_option* backed_up_opt_list = qstate->edns_opts_back_out;
 	struct edns_option* per_upstream_opt_list = NULL;
 	time_t timenow = 0;
+
+	if(https_path) {
+		/* DNS-over-HTTPS is TLS: use the TLS padding, timeout and
+		 * RTT paths; never plain TCP */
+		ssl_upstream = 1;
+		tcp_upstream = 0;
+		if(!tls_auth_name) {
+			/* the name is needed for SNI, certificate checks and
+			 * the Host header; never send without it. This can
+			 * happen when a forward-first zone falls back to
+			 * addresses from the cache. */
+			log_addr(VERB_QUERY, "DNS-over-HTTPS upstream has no "
+				"authentication name, not sent to", addr,
+				addrlen);
+			return NULL;
+		}
+	}
 
 	/* If we have an already populated EDNS option list make a copy since
 	 * we may now add upstream specific EDNS options. */
@@ -3595,7 +6397,8 @@ outnet_serviced_query(struct outside_network* outnet,
 	serviced_gen_query(buff, qinfo->qname, qinfo->qname_len, qinfo->qtype,
 		qinfo->qclass, flags);
 	sq = lookup_serviced(outnet, buff, dnssec, addr, addrlen,
-		per_upstream_opt_list);
+		per_upstream_opt_list, tcp_upstream, ssl_upstream,
+		tls_auth_name, https_path);
 	if(!sq) {
 		/* Check ratelimit only for new serviced_query */
 		if(check_ratelimit) {
@@ -3623,8 +6426,8 @@ outnet_serviced_query(struct outside_network* outnet,
 		}
 		/* make new serviced query entry */
 		sq = serviced_create(outnet, buff, dnssec, want_dnssec, nocaps,
-			tcp_upstream, ssl_upstream, tls_auth_name, addr,
-			addrlen, zone, zonelen, (int)qinfo->qtype,
+			tcp_upstream, ssl_upstream, tls_auth_name, https_path,
+			addr, addrlen, zone, zonelen, (int)qinfo->qtype,
 			per_upstream_opt_list,
 			( ssl_upstream && env->cfg->pad_queries
 			? env->cfg->pad_queries_block_size : 0 ),
@@ -4016,6 +6819,62 @@ outnet_comm_point_for_http(struct outside_network* outnet,
 	return cp;
 }
 
+struct comm_point*
+outnet_comm_point_for_http_req(struct outside_network* outnet,
+	comm_point_callback_type* cb, void* cb_arg,
+	struct sockaddr_storage* to_addr, socklen_t to_addrlen, int timeout,
+	char* host, uint8_t* req, size_t req_len, struct port_if** pi)
+{
+	/* like outnet_comm_point_for_http, always over TLS, with the
+	 * caller's request in place of setup_http_request */
+	struct comm_point* cp;
+	int fd = outnet_get_tcp_fd(to_addr, to_addrlen, outnet->tcp_mss,
+		outnet->ip_dscp, 1);
+	if(fd == -1) {
+		return NULL;
+	}
+	/* the outgoing-interface, as for DNS-over-TLS */
+	if(!outnet_bind_outgoing_tcp(outnet, to_addr, to_addrlen, fd, pi)) {
+		/* it has closed fd */
+		return NULL;
+	}
+	fd_set_nonblock(fd);
+	if(!outnet_tcp_connect(fd, to_addr, to_addrlen)) {
+		/* outnet_tcp_connect has closed fd on error for us */
+		return NULL;
+	}
+	cp = comm_point_create_http_out(outnet->base,
+		sldns_buffer_capacity(outnet->udp_buff), cb, cb_arg,
+		outnet->udp_buff);
+	if(!cp) {
+		log_err("malloc failure");
+		sock_close(fd);
+		return NULL;
+	}
+	cp->repinfo.remote_addrlen = to_addrlen;
+	memcpy(&cp->repinfo.remote_addr, to_addr, to_addrlen);
+	/* the comm point owns the fd only after start_listening, so close
+	 * it on the failures before that */
+	if(!setup_comm_ssl(cp, outnet, fd, host)) {
+		log_err("cannot setup https");
+		comm_point_delete(cp);
+		sock_close(fd);
+		return NULL;
+	}
+	if(req_len > sldns_buffer_capacity(cp->buffer)) {
+		log_err("http request too large for the buffer");
+		comm_point_delete(cp);
+		sock_close(fd);
+		return NULL;
+	}
+	sldns_buffer_clear(cp->buffer);
+	sldns_buffer_write(cp->buffer, req, req_len);
+	sldns_buffer_flip(cp->buffer);
+	/* set timeout on TCP connection */
+	comm_point_start_listening(cp, fd, timeout);
+	return cp;
+}
+
 /** get memory used by waiting tcp entry (in use or not) */
 static size_t
 waiting_tcp_get_mem(struct waiting_tcp* w)
@@ -4059,6 +6918,7 @@ size_t outnet_get_mem(struct outside_network* outnet)
 	struct serviced_query* sq;
 	struct service_callback* sb;
 	struct port_comm* pc;
+	struct doh_query* doh;
 	size_t s = sizeof(*outnet) + sizeof(*outnet->base) + 
 		sizeof(*outnet->udp_buff) + 
 		sldns_buffer_capacity(outnet->udp_buff);
@@ -4092,6 +6952,34 @@ size_t outnet_get_mem(struct outside_network* outnet)
 		for(sb = sq->cblist; sb; sb = sb->next)
 			s += sizeof(*sb);
 	}
+	/* DNS-over-HTTPS queries, active and waiting: the response buffer,
+	 * the request, the timers and the comm point with its buffer */
+	s += comm_timer_get_mem(outnet->doh_start_timer);
+	s += comm_timer_get_mem(outnet->doh_done_timer);
+	if(outnet->doh_carrier)
+		s += sizeof(*outnet->doh_carrier);
+#ifdef USE_DOH_UPSTREAM_H2
+	s += doh_h2_get_mem(outnet);
+#endif
+	for(doh = outnet->doh_all; doh; doh = doh->all_next) {
+		s += sizeof(*doh);
+		s += comm_timer_get_mem(doh->timer);
+		s += comm_timer_get_mem(doh->connect_timer);
+		s += comm_timer_get_mem(doh->fail_timer);
+		if(doh->resp)
+			s += sizeof(*doh->resp) +
+				sldns_buffer_capacity(doh->resp);
+		if(doh->req)
+			s += sizeof(*doh->req) +
+				sldns_buffer_capacity(doh->req);
+		if(doh->cp) {
+			/* comm_point_get_mem does not count the buffer of
+			 * a comm_http point; it is sized like udp_buff */
+			s += comm_point_get_mem(doh->cp);
+			s += sizeof(*doh->cp->buffer) +
+				sldns_buffer_capacity(doh->cp->buffer);
+		}
+	}
 	return s;
 }
 
@@ -4109,6 +6997,9 @@ serviced_get_mem(struct serviced_query* sq)
 		sq->status == serviced_query_UDP_EDNS_fallback) {
 		s += sizeof(struct pending);
 		s += comm_timer_get_mem(NULL);
+	} else if(sq->status == serviced_query_DOH) {
+		/* the doh_query, its buffers and comm point are part of the
+		 * main outside network mem, see outnet_get_mem */
 	} else {
 		/* does not have size of the pkt pointer */
 		/* always has a timer except on malloc failures */

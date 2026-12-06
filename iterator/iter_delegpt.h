@@ -99,6 +99,13 @@ struct delegpt {
 	uint8_t ssl_upstream;
 	/** use TCP for upstream query */
 	uint8_t tcp_upstream;
+	/** use DNS-over-HTTPS (RFC 8484) for upstream query; ssl_upstream
+	 * is also set, since DoH runs over TLS */
+	uint8_t https_upstream;
+	/** URI path for DNS-over-HTTPS queries, NULL unless https_upstream.
+	 * Allocated in the same region as the delegpt, or malloced for
+	 * a malloced (forward zone) delegpt. */
+	char* https_path;
 	/** delegpt from authoritative zone that is locally hosted */
 	uint8_t auth_dp;
 	/*** no cache */

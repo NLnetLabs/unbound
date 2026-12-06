@@ -134,6 +134,10 @@
    don't. */
 #undef HAVE_DECL_INET_PTON
 
+/* Define to 1 if you have the declaration of `nghttp2_session_mem_recv2', and
+   to 0 if you don't. */
+#undef HAVE_DECL_NGHTTP2_SESSION_MEM_RECV2
+
 /* Define to 1 if you have the declaration of `nghttp2_session_server_new',
    and to 0 if you don't. */
 #undef HAVE_DECL_NGHTTP2_SESSION_SERVER_NEW
@@ -710,6 +714,9 @@
 /* Define to 1 if you have the `SSL_set1_host' function. */
 #undef HAVE_SSL_SET1_HOST
 
+/* Define to 1 if you have the `SSL_set_alpn_protos' function. */
+#undef HAVE_SSL_SET_ALPN_PROTOS
+
 /* Define to 1 if you have the `SSL_set_quic_tls_early_data_enabled' function.
    */
 #undef HAVE_SSL_SET_QUIC_TLS_EARLY_DATA_ENABLED
@@ -1044,6 +1051,10 @@
 
 /* Define to 1 to enable dnstap support */
 #undef USE_DNSTAP
+
+/* Define this to use HTTP/2 for DNS-over-HTTPS upstreams
+   (forward-https-upstream). */
+#undef USE_DOH_UPSTREAM_H2
 
 /* Define this to enable DSA support. */
 #undef USE_DSA

@@ -2197,6 +2197,19 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 		if(dp) {
 			struct delegpt_addr* a;
 			iq->chase_flags &= ~BIT_RD; /* go to authorities */
+			if(iq->dp->https_upstream) {
+				/* The transport settings below become those
+				 * of the root hints. Drop the forward servers,
+				 * so that they are never selected again (for
+				 * example by iter_dec_attempts) and queried
+				 * without DNS-over-HTTPS.
+				 * The lists are in the region, nothing to
+				 * free. */
+				iq->dp->nslist = NULL;
+				iq->dp->target_list = NULL;
+				iq->dp->usable_list = NULL;
+				iq->dp->result_list = NULL;
+			}
 			for(ns = dp->nslist; ns; ns=ns->next) {
 				(void)delegpt_add_ns(iq->dp, qstate->region,
 					ns->name, ns->lame, ns->tls_auth_name,
@@ -2212,9 +2225,31 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 			 * delegation point in place */
 			iq->dp->tcp_upstream = dp->tcp_upstream;
 			iq->dp->ssl_upstream = dp->ssl_upstream;
+			/* The root servers added above do not speak
+			 * DNS-over-HTTPS; never query them on 443 with a
+			 * forward zone's https settings. Root hints never
+			 * have https set, so this clears it; the forward
+			 * servers were dropped above. */
+			iq->dp->https_upstream = 0;
+			iq->dp->https_path = NULL;
 		}
 		iq->dp->has_parent_side_NS = 1;
 	} else if(!iq->dp->has_parent_side_NS) {
+		if(iq->dp->https_upstream) {
+			/* The parent-side NS are added to this delegation
+			 * point, or it is replaced when the parent is asked.
+			 * They do not speak DNS-over-HTTPS; drop the https
+			 * settings and the forward servers, so that the
+			 * forward servers are never queried with plain DNS.
+			 * The lists are in the region, nothing to free. */
+			iq->dp->nslist = NULL;
+			iq->dp->target_list = NULL;
+			iq->dp->usable_list = NULL;
+			iq->dp->result_list = NULL;
+			iq->dp->https_upstream = 0;
+			iq->dp->https_path = NULL;
+			iq->dp->ssl_upstream = 0;
+		}
 		if(!iter_lookup_parent_NS_from_cache(qstate->env, iq->dp,
 			qstate->region, &qstate->qinfo) 
 			|| !iq->dp->has_parent_side_NS) {
@@ -3108,7 +3143,9 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		iq->dp->name, iq->dp->namelen,
 		(iq->dp->tcp_upstream || qstate->env->cfg->tcp_upstream),
 		(iq->dp->ssl_upstream || qstate->env->cfg->ssl_upstream),
-		target->tls_auth_name, qstate, &sq_was_ratelimited,
+		target->tls_auth_name,
+		(iq->dp->https_upstream?iq->dp->https_path:NULL),
+		qstate, &sq_was_ratelimited,
 		&iq->ratelimit_incremented);
 	if(!outq) {
 		if(sq_was_ratelimited) {

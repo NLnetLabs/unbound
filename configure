@@ -21189,6 +21189,12 @@ then :
   printf "%s\n" "#define HAVE_SSL_CTX_SET_ALPN_PROTOS 1" >>confdefs.h
 
 fi
+ac_fn_c_check_func "$LINENO" "SSL_set_alpn_protos" "ac_cv_func_SSL_set_alpn_protos"
+if test "x$ac_cv_func_SSL_set_alpn_protos" = xyes
+then :
+  printf "%s\n" "#define HAVE_SSL_SET_ALPN_PROTOS 1" >>confdefs.h
+
+fi
 ac_fn_c_check_func "$LINENO" "SSL_get1_peer_certificate" "ac_cv_func_SSL_get1_peer_certificate"
 if test "x$ac_cv_func_SSL_get1_peer_certificate" = xyes
 then :
@@ -22617,6 +22623,23 @@ else $as_nop
 fi
 printf "%s\n" "#define HAVE_DECL_NGHTTP2_SESSION_SERVER_NEW $ac_have_decl" >>confdefs.h
 
+            ac_fn_check_decl "$LINENO" "nghttp2_session_mem_recv2" "ac_cv_have_decl_nghttp2_session_mem_recv2" "$ac_includes_default
+    #include <nghttp2/nghttp2.h>
+
+" "$ac_c_undeclared_builtin_options" "CFLAGS"
+if test "x$ac_cv_have_decl_nghttp2_session_mem_recv2" = xyes
+then :
+  ac_have_decl=1
+else $as_nop
+  ac_have_decl=0
+fi
+printf "%s\n" "#define HAVE_DECL_NGHTTP2_SESSION_MEM_RECV2 $ac_have_decl" >>confdefs.h
+
+        if test "x$ac_cv_func_SSL_set_alpn_protos" = xyes -a "x$ac_cv_func_SSL_get0_alpn_selected" = xyes; then
+
+printf "%s\n" "#define USE_DOH_UPSTREAM_H2 1" >>confdefs.h
+
+    fi
 fi
 
 # ngtcp2

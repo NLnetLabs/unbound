@@ -107,6 +107,12 @@ struct config_file {
 	int tcp_reuse_timeout;
 	/** timeout in milliseconds for TCP queries to auth servers. */
 	int tcp_auth_query_timeout;
+	/** timeout in milliseconds for the TCP connect and TLS handshake
+	 * of a DNS-over-HTTPS upstream query (forward-https-upstream). */
+	int https_upstream_connect_timeout;
+	/** timeout in milliseconds after which an idle HTTP/2 connection
+	 * to a DNS-over-HTTPS upstream is closed. */
+	int https_upstream_idle_timeout;
 	/** tcp upstream queries (no UDP upstream queries) */
 	int tcp_upstream;
 	/** udp upstream enabled when no UDP downstream is enabled (do_udp no)*/
@@ -850,6 +856,11 @@ struct config_stub {
 	int tcp_upstream;
 	/** use SSL for queries to this stub */
 	int ssl_upstream;
+	/** use DNS-over-HTTPS (RFC 8484) for queries to this forward zone */
+	int https_upstream;
+	/** URI path for DNS-over-HTTPS queries, malloced, or NULL for the
+	 * default "/dns-query". Only used with https_upstream. */
+	char* https_path;
 	/*** no cache */
 	int no_cache;
 };

@@ -448,7 +448,7 @@ int netblockdnametoaddr(uint8_t* dname, size_t dnamelen,
 }
 
 int authextstrtoaddr(char* str, struct sockaddr_storage* addr, 
-	socklen_t* addrlen, char** auth_name)
+	socklen_t* addrlen, char** auth_name, int default_tls_port)
 {
 	char* s;
 	int port = UNBOUND_DNS_PORT;
@@ -483,7 +483,7 @@ int authextstrtoaddr(char* str, struct sockaddr_storage* addr,
 		}
 		(void)strlcpy(buf, str, sizeof(buf));
 		buf[len] = 0;
-		port = UNBOUND_DNS_OVER_TLS_PORT;
+		port = default_tls_port;
 		*auth_name = s+1;
 		return ipstrtoaddr(buf, port, addr, addrlen);
 	}
@@ -491,7 +491,8 @@ int authextstrtoaddr(char* str, struct sockaddr_storage* addr,
 	return ipstrtoaddr(str, port, addr, addrlen);
 }
 
-uint8_t* authextstrtodname(char* str, int* port, char** auth_name)
+uint8_t* authextstrtodname(char* str, int* port, char** auth_name,
+	int default_tls_port)
 {
 	char* s;
 	uint8_t* dname;
@@ -528,7 +529,7 @@ uint8_t* authextstrtodname(char* str, int* port, char** auth_name)
 		}
 		(void)strlcpy(buf, str, sizeof(buf));
 		buf[len] = 0;
-		*port = UNBOUND_DNS_OVER_TLS_PORT;
+		*port = default_tls_port;
 		*auth_name = s+1;
 		dname = sldns_str2wire_dname(buf, &dname_len);
 	} else {
@@ -1688,6 +1689,28 @@ void* outgoing_ssl_fd(void* sslctx, int fd)
 #else
 	(void)sslctx; (void)fd;
 	return NULL;
+#endif
+}
+
+int outgoing_ssl_alpn_doh(void* ssl)
+{
+#if defined(HAVE_SSL) && defined(HAVE_SSL_SET_ALPN_PROTOS)
+	/* h2 preferred, http/1.1 second: a server that knows only
+	 * http/1.1 then picks it, instead of aborting the handshake with
+	 * a no_application_protocol alert, which looks like a TLS failure.
+	 * Set per SSL, the SSL_CTX is shared with DNS-over-TLS. */
+	static const unsigned char alpns[] = { 2, 'h', '2',
+		8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+	/* SSL_set_alpn_protos returns 0 on success */
+	if(SSL_set_alpn_protos((SSL*)ssl, alpns, (unsigned)sizeof(alpns))
+		!= 0) {
+		log_crypto_err("could not SSL_set_alpn_protos");
+		return 0;
+	}
+	return 1;
+#else
+	(void)ssl;
+	return 0;
 #endif
 }
 

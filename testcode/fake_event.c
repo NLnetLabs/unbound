@@ -1297,7 +1297,8 @@ struct serviced_query* outnet_serviced_query(struct outside_network* outnet,
 	int ATTR_UNUSED(want_dnssec), int ATTR_UNUSED(nocaps),
 	int ATTR_UNUSED(check_ratelimit),
 	int tcp_upstream, int ATTR_UNUSED(ssl_upstream),
-	char* ATTR_UNUSED(tls_auth_name), struct sockaddr_storage* addr,
+	char* ATTR_UNUSED(tls_auth_name),
+	char* ATTR_UNUSED(https_path), struct sockaddr_storage* addr,
 	socklen_t addrlen, uint8_t* zone, size_t zonelen,
 	struct module_qstate* qstate, comm_point_callback_type* callback,
 	void* callback_arg, sldns_buffer* ATTR_UNUSED(buff),
@@ -1585,6 +1586,80 @@ void outnet_tcptimer(void* ATTR_UNUSED(arg))
 {
 	log_assert(0);
 }
+
+void outnet_doh_drain_all(struct outside_network* ATTR_UNUSED(outnet))
+{
+}
+
+int outnet_doh_cb(struct comm_point* ATTR_UNUSED(c),
+	void* ATTR_UNUSED(arg), int ATTR_UNUSED(error),
+	struct comm_reply* ATTR_UNUSED(rep))
+{
+	log_assert(0);
+	return 0;
+}
+
+void doh_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void doh_connect_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void doh_fail_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void doh_start_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void doh_done_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+int doh_h2_key_cmp(const void* ATTR_UNUSED(key1),
+	const void* ATTR_UNUSED(key2))
+{
+	log_assert(0);
+	return 0;
+}
+
+#ifdef USE_DOH_UPSTREAM_H2
+int doh_h2_io_cb(struct comm_point* ATTR_UNUSED(c),
+	void* ATTR_UNUSED(arg), int ATTR_UNUSED(error),
+	struct comm_reply* ATTR_UNUSED(rep))
+{
+	log_assert(0);
+	return 0;
+}
+
+void doh_h2_connect_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void doh_h2_idle_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void doh_h2_read_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void doh_h2_ping_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+#endif /* USE_DOH_UPSTREAM_H2 */
 
 void comm_point_udp_callback(int ATTR_UNUSED(fd), short ATTR_UNUSED(event),
 	void* ATTR_UNUSED(arg))

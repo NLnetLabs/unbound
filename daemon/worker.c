@@ -2370,6 +2370,12 @@ worker_init(struct worker* worker, struct config_file *cfg,
 		worker_delete(worker);
 		return 0;
 	}
+	/* DNS-over-HTTPS upstream settings */
+	worker->back->cfg = cfg;
+	worker->back->https_upstream_connect_timeout =
+		cfg->https_upstream_connect_timeout;
+	worker->back->https_upstream_idle_timeout =
+		cfg->https_upstream_idle_timeout;
 	iterator_set_ip46_support(&worker->daemon->mods, worker->daemon->env,
 		worker->back);
 	/* start listening to commands */
@@ -2547,7 +2553,7 @@ worker_send_query(struct query_info* qinfo, uint16_t flags, int dnssec,
 	int want_dnssec, int nocaps, int check_ratelimit,
 	struct sockaddr_storage* addr, socklen_t addrlen, uint8_t* zone,
 	size_t zonelen, int tcp_upstream, int ssl_upstream, char* tls_auth_name,
-	struct module_qstate* q, int* was_ratelimited,
+	char* https_path, struct module_qstate* q, int* was_ratelimited,
 	int* ratelimit_incremented)
 {
 	struct worker* worker = q->env->worker;
@@ -2558,7 +2564,8 @@ worker_send_query(struct query_info* qinfo, uint16_t flags, int dnssec,
 	e->qstate = q;
 	e->qsent = outnet_serviced_query(worker->back, qinfo, flags, dnssec,
 		want_dnssec, nocaps, check_ratelimit, tcp_upstream,
-		ssl_upstream, tls_auth_name, addr, addrlen, zone, zonelen, q,
+		ssl_upstream, tls_auth_name, https_path, addr, addrlen, zone,
+		zonelen, q,
 		worker_handle_service_reply, e, worker->back->udp_buff, q->env,
 		was_ratelimited, ratelimit_incremented);
 	if(!e->qsent) {
@@ -2612,6 +2619,7 @@ struct outbound_entry* libworker_send_query(
 	struct sockaddr_storage* ATTR_UNUSED(addr), socklen_t ATTR_UNUSED(addrlen),
 	uint8_t* ATTR_UNUSED(zone), size_t ATTR_UNUSED(zonelen), int ATTR_UNUSED(tcp_upstream),
 	int ATTR_UNUSED(ssl_upstream), char* ATTR_UNUSED(tls_auth_name),
+	char* ATTR_UNUSED(https_path),
 	struct module_qstate* ATTR_UNUSED(q), int* ATTR_UNUSED(was_ratelimited),
 	int* ATTR_UNUSED(ratelimit_incremented))
 {

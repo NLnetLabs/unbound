@@ -1,0 +1,9 @@
+server:
+	chroot: ""
+	username: ""
+	directory: ""
+	pidfile: ""
+	tls-cert-bundle: "04-checkconf.test"
+forward-zone:
+	name: "."
+	forward-https-upstream: yes

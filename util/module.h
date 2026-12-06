@@ -372,6 +372,8 @@ struct module_env {
 	 * @param ssl_upstream: use SSL for upstream queries.
 	 * @param tls_auth_name: if ssl_upstream, use this name with TLS
 	 * 	authentication.
+	 * @param https_path: if not NULL, use DNS-over-HTTPS (RFC 8484) with
+	 *	this URI path; tls_auth_name is then the HTTP host name.
 	 * @param q: which query state to reactivate upon return.
 	 * @param was_ratelimited: it will signal back if the query failed to pass the
 	 *	ratelimit check.
@@ -387,8 +389,8 @@ struct module_env {
 		int check_ratelimit,
 		struct sockaddr_storage* addr, socklen_t addrlen,
 		uint8_t* zone, size_t zonelen, int tcp_upstream, int ssl_upstream,
-		char* tls_auth_name, struct module_qstate* q, int* was_ratelimited,
-		int* ratelimit_incremented);
+		char* tls_auth_name, char* https_path, struct module_qstate* q,
+		int* was_ratelimited, int* ratelimit_incremented);
 
 	/**
 	 * Detach-subqueries.

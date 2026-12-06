@@ -1,0 +1,140 @@
+# #-- doh_upstream.pre--#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+
+PRE="../.."
+. ../common.sh
+
+PYTHON="${PYTHON:-python3}"
+if ! $PYTHON -c 'import ssl, select, threading' >/dev/null 2>&1; then
+	skip_test "no python3 with ssl"
+fi
+if ! dig -v >/dev/null 2>&1; then
+	skip_test "no dig"
+fi
+if grep "define HAVE_SSL " $PRE/config.h >/dev/null 2>&1; then
+	:
+else
+	skip_test "no SSL in this build, DNS-over-HTTPS upstream needs it"
+fi
+if grep "define HAVE_SSL_SET1_DNSNAME\|define HAVE_SSL_SET1_HOST\|define HAVE_X509_VERIFY_PARAM_SET1_HOST" $PRE/config.h >/dev/null 2>&1; then
+	:
+else
+	skip_test "no host name verification in the SSL library, DNS-over-HTTPS upstream needs it"
+fi
+
+# HTTP/2 upstream: nghttp2 and a per-connection ALPN offer; without them
+# forward-https-upstream uses HTTP/1.1 only (checked below), and the
+# HTTP/2 steps of the test are left out
+if grep "define USE_DOH_UPSTREAM_H2 1" $PRE/config.h >/dev/null 2>&1; then
+	H2=yes
+else
+	H2=no
+fi
+echo "H2=$H2" >> .tpkg.var.test
+
+get_random_port 9
+UNBOUND_PORT=$RND_PORT
+CONTROL_PORT=$(($RND_PORT + 1))
+TLS_PORT=$(($RND_PORT + 2))
+STALL_PORT=$(($RND_PORT + 3))
+PLAIN_PORT=$(($RND_PORT + 4))
+# a second unbound, for the forward-first test with outbound-msg-retry: 1
+FF_PORT=$(($RND_PORT + 5))
+FF_CONTROL_PORT=$(($RND_PORT + 6))
+# an unbound DoH server, the HTTP/2 upstream; and a silent h2 server
+H2_PORT=$(($RND_PORT + 7))
+SILENT_PORT=$(($RND_PORT + 8))
+echo "UNBOUND_PORT=$UNBOUND_PORT" >> .tpkg.var.test
+echo "CONTROL_PORT=$CONTROL_PORT" >> .tpkg.var.test
+echo "TLS_PORT=$TLS_PORT" >> .tpkg.var.test
+echo "STALL_PORT=$STALL_PORT" >> .tpkg.var.test
+echo "PLAIN_PORT=$PLAIN_PORT" >> .tpkg.var.test
+echo "FF_PORT=$FF_PORT" >> .tpkg.var.test
+echo "FF_CONTROL_PORT=$FF_CONTROL_PORT" >> .tpkg.var.test
+echo "H2_PORT=$H2_PORT" >> .tpkg.var.test
+echo "SILENT_PORT=$SILENT_PORT" >> .tpkg.var.test
+echo "PYTHON=$PYTHON" >> .tpkg.var.test
+
+# the test certificates: ca.pem, a test CA (passed with tls-cert-bundle),
+# and server.pem with server.key, for doh.test, signed by it
+
+# without HTTP/2, forward-https-upstream is accepted with a warning
+if test "$H2" = no; then
+	cat > noh2.conf <<EOF2
+server:
+	directory: ""
+	chroot: ""
+	username: ""
+	pidfile: ""
+	tls-cert-bundle: "ca.pem"
+forward-zone:
+	name: "."
+	forward-https-upstream: yes
+	forward-addr: 192.0.2.1#doh.test
+EOF2
+	$PRE/unbound-checkconf noh2.conf > noh2.out 2>&1
+	rc=$?
+	cat noh2.out
+	if test $rc -ne 0 || ! grep "forward-https-upstream uses HTTP/1.1 only" noh2.out >/dev/null; then
+		echo "FAILED: a build without HTTP/2 did not accept forward-https-upstream with the HTTP/1.1 warning"
+		exit 1
+	fi
+fi
+
+# start the DoH responder
+$PYTHON doh_upstream_responder.py server.pem server.key $TLS_PORT \
+	$STALL_PORT $PLAIN_PORT responder.log $SILENT_PORT >responder.out 2>&1 &
+RESPONDER_PID=$!
+echo "RESPONDER_PID=$RESPONDER_PID" >> .tpkg.var.test
+wait_logfile responder.log "started" 10
+
+# the HTTP/2 upstream: an unbound DoH server with the doh.test
+# certificate; at most 2 streams at a time, so the resolver must queue
+if test "$H2" = yes; then
+	cat > h2srv.conf <<EOF
+server:
+	verbosity: 1
+	interface: 127.0.0.1@$H2_PORT
+	https-port: $H2_PORT
+	tls-service-key: "server.key"
+	tls-service-pem: "server.pem"
+	http-max-streams: 2
+	http-notls-downstream: no
+	use-syslog: no
+	directory: .
+	pidfile: "h2srv.pid"
+	chroot: ""
+	username: ""
+	do-ip6: no
+	num-threads: 1
+	module-config: "iterator"
+	local-zone: "zh2.test." redirect
+	local-data: "zh2.test. A 192.0.2.7"
+remote-control:
+	control-enable: no
+EOF
+	$PRE/unbound -d -c h2srv.conf >h2srv.log 2>&1 &
+	wait_unbound_up h2srv.log
+fi
+
+# make config file
+sed -e 's/@PORT\@/'$UNBOUND_PORT'/' -e 's/@CONTROLPORT\@/'$CONTROL_PORT'/' \
+	-e 's/@TLSPORT\@/'$TLS_PORT'/' -e 's/@STALLPORT\@/'$STALL_PORT'/' \
+	-e 's/@PLAINPORT\@/'$PLAIN_PORT'/' -e 's/@H2PORT\@/'$H2_PORT'/' \
+	-e 's/@SILENTPORT\@/'$SILENT_PORT'/' \
+	< doh_upstream.conf > ub.conf
+# start unbound in the background; the subshell records its exit status,
+# so that the test can check that 'unbound-control stop' exits cleanly.
+# stderr goes to the log too, for AddressSanitizer reports.
+(
+	$PRE/unbound -d -c ub.conf >unbound.log 2>&1
+	echo "$?" > unbound.exit
+) &
+wait_unbound_up unbound.log
+UNBOUND_PID=`cat unbound.pid`
+echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+
+cat .tpkg.var.test

@@ -1557,6 +1557,7 @@ main(int argc, char* argv[])
 	edns_ede_answer_encode_test();
 	localzone_test();
 	mesh_test();
+	doh_test();
 #ifdef CLIENT_SUBNET
 	ecs_test();
 #endif /* CLIENT_SUBNET */

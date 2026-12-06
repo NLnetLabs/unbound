@@ -13,6 +13,9 @@ You need to have the following programs installed and in your PATH.
 * doxygen (optional) - for doc completeness test
 * ldns-testns - from ldns examples. Used as DNS auth server.
 * xxd and nc (optional) - for (malformed) packet transmission.
+* python3 (optional) - test servers for the DNS-over-HTTPS upstream tests
+  (doh_upstream, doh_upstream_h2); doh_upstream_h2 also needs the python3
+  h2 package, version 4 or later (python3-h2, or pip install h2).
 The optional programs are detected and can be omitted.
 
 You can also use prepared Dockerfile to run tests inside docker based on latest gcc image:

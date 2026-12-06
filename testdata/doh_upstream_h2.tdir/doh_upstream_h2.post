@@ -1,0 +1,25 @@
+# #-- doh_upstream_h2.post --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# source the test var file when it's there
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+#
+# do your teardown here
+. ../common.sh
+if test -n "$UNBOUND_PID" && kill -0 $UNBOUND_PID 2>/dev/null; then
+	kill_pid $UNBOUND_PID
+fi
+if test -n "$SERVER_PID"; then
+	kill_pid $SERVER_PID
+fi
+if test -n "$FLOOD_PID" && kill -0 $FLOOD_PID 2>/dev/null; then
+	kill_pid $FLOOD_PID
+fi
+if test -f unbound.log; then
+	echo ">>> unbound log"
+	cat unbound.log
+fi
+if test -f server.log; then
+	echo ">>> server log"
+	cat server.log
+fi

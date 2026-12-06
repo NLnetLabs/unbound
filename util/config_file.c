@@ -124,6 +124,8 @@ config_create(void)
 	cfg->outgoing_tcp_mss = 0;
 	cfg->tcp_idle_timeout = 30 * 1000; /* 30s in millisecs */
 	cfg->tcp_auth_query_timeout = 3 * 1000; /* 3s in millisecs */
+	cfg->https_upstream_connect_timeout = 1500; /* 1.5s in millisecs */
+	cfg->https_upstream_idle_timeout = 30 * 1000; /* 30s in millisecs */
 	cfg->do_tcp_keepalive = 0;
 	cfg->tcp_keepalive_timeout = 120 * 1000; /* 120s in millisecs */
 	cfg->sock_queue_timeout = 0; /* do not check timeout */
@@ -620,6 +622,8 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	else S_NUMBER_NONZERO("tcp-mss:", tcp_mss)
 	else S_NUMBER_NONZERO("outgoing-tcp-mss:", outgoing_tcp_mss)
 	else S_NUMBER_NONZERO("tcp-auth-query-timeout:", tcp_auth_query_timeout)
+	else S_NUMBER_NONZERO("https-upstream-connect-timeout:", https_upstream_connect_timeout)
+	else S_NUMBER_NONZERO("https-upstream-idle-timeout:", https_upstream_idle_timeout)
 	else S_NUMBER_NONZERO("tcp-idle-timeout:", tcp_idle_timeout)
 	else S_NUMBER_NONZERO("max-reuse-tcp-queries:", max_reuse_tcp_queries)
 	else S_NUMBER_NONZERO("tcp-reuse-timeout:", tcp_reuse_timeout)
@@ -1186,6 +1190,8 @@ config_get_option(struct config_file* cfg, const char* opt,
 	else O_DEC(opt, "tcp-mss", tcp_mss)
 	else O_DEC(opt, "outgoing-tcp-mss", outgoing_tcp_mss)
 	else O_DEC(opt, "tcp-auth-query-timeout", tcp_auth_query_timeout)
+	else O_DEC(opt, "https-upstream-connect-timeout", https_upstream_connect_timeout)
+	else O_DEC(opt, "https-upstream-idle-timeout", https_upstream_idle_timeout)
 	else O_DEC(opt, "tcp-idle-timeout", tcp_idle_timeout)
 	else O_DEC(opt, "max-reuse-tcp-queries", max_reuse_tcp_queries)
 	else O_DEC(opt, "tcp-reuse-timeout", tcp_reuse_timeout)
@@ -1713,6 +1719,7 @@ config_delstub(struct config_stub* p)
 	free(p->name);
 	config_delstrlist(p->hosts);
 	config_delstrlist(p->addrs);
+	free(p->https_path);
 	free(p);
 }
 

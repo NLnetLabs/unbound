@@ -72,6 +72,9 @@ struct query_info;
 struct config_file;
 struct shared_ports;
 struct shared_ports_if;
+struct doh_query;
+struct doh_h2_conn;
+struct nghttp2_session;
 
 /**
  * Send queries to outside servers and wait for answers from servers.
@@ -199,6 +202,49 @@ struct outside_network {
 	struct waiting_tcp* tcp_wait_first;
 	/** last of waiting query list */
 	struct waiting_tcp* tcp_wait_last;
+
+	/** running configuration, for the DNS-over-HTTPS User-Agent */
+	struct config_file* cfg;
+	/** timeout in milliseconds for the TCP connect plus TLS handshake
+	 * of a DNS-over-HTTPS upstream query */
+	int https_upstream_connect_timeout;
+	/** timeout in milliseconds after which an idle HTTP/2 connection
+	 * to a DNS-over-HTTPS upstream is closed */
+	int https_upstream_idle_timeout;
+	/** number of DNS-over-HTTPS queries with an open connection. This
+	 * pool of up to num_tcp connections is separate from the DoT and
+	 * TCP pool in tcp_conns, so the outgoing fd budget doubles. */
+	size_t doh_num_active;
+	/** DNS-over-HTTPS queries waiting for a free slot, FIFO */
+	struct doh_query* doh_wait_first;
+	/** last in the DNS-over-HTTPS wait list */
+	struct doh_query* doh_wait_last;
+	/** every live DNS-over-HTTPS query, active or waiting, so that
+	 * teardown can close and free them (doubly linked) */
+	struct doh_query* doh_all;
+	/** set while the DoH wait list is processed, to stop recursion */
+	int doh_in_start_next;
+	/** zero delay timer that starts waiting DoH queries once slots are
+	 * free, after the current event (a batch of deletes) is done */
+	struct comm_timer* doh_start_timer;
+	/** HTTP/2 DoH connections that take new streams, keyed by address
+	 * (with port) and tls auth name. Draining and dead connections are
+	 * not in it. Each connection uses one of the num_tcp DoH slots. */
+	rbtree_type* doh_h2_pool;
+	/** servers that did not negotiate h2, same key; HTTP/1.1 is used
+	 * for them until the entry expires, without a new h2 probe */
+	rbtree_type* doh_h1_only;
+	/** every HTTP/2 DoH connection: pooled, draining or dead */
+	struct doh_h2_conn* doh_h2_all;
+	/** finished HTTP/2 DoH queries, delivered from doh_done_timer,
+	 * so never from inside nghttp2 callbacks (doubly linked) */
+	struct doh_query* doh_done_first, *doh_done_last;
+	/** zero delay timer that frees dead HTTP/2 connections and
+	 * delivers the finished queries, one per run */
+	struct comm_timer* doh_done_timer;
+	/** comm point that carries HTTP/2 DoH answers to the callbacks in
+	 * its buffer (outnet->udp_buff); it has no fd and no events */
+	struct comm_point* doh_carrier;
 };
 
 /**
@@ -512,6 +558,10 @@ struct serviced_query {
 	/** the name of the tls authentication name, eg. 'ns.example.com'
 	 * or NULL */
 	char* tls_auth_name;
+	/** URI path for DNS-over-HTTPS (RFC 8484), or NULL if not DoH.
+	 * When set, ssl_upstream is also set and tls_auth_name is the
+	 * HTTP host. Allocated in the region. */
+	char* https_path;
 	/** where to send it */
 	struct sockaddr_storage addr;
 	/** length of addr field in use. */
@@ -539,7 +589,10 @@ struct serviced_query {
 		/** probe to test TCP noEDNS0 (EDNS gives FORMERRorNOTIMP) */
 		serviced_query_TCP_EDNS_fallback,
 		/** send UDP query with EDNS1472 (or 1232) */
-		serviced_query_UDP_EDNS_FRAG
+		serviced_query_UDP_EDNS_FRAG,
+		/** DNS-over-HTTPS query sent (or waiting for a slot);
+		 * pending is a struct doh_query */
+		serviced_query_DOH
 	} 	
 		/** variable with current status */ 
 		status;
@@ -559,7 +612,7 @@ struct serviced_query {
 	struct outside_network* outnet;
 	/** list of interested parties that need callback on results. */
 	struct service_callback* cblist;
-	/** the UDP or TCP query that is pending, see status which */
+	/** the UDP, TCP or DoH query that is pending, see status which */
 	void* pending;
 	/** block size with which to pad encrypted queries (default: 128) */
 	size_t padding_block_size;
@@ -572,6 +625,204 @@ struct serviced_query {
 	struct comm_timer* timer;
 	/** true if serviced_query is currently doing net I/O and may block */
 	int busy;
+};
+
+/** largest DNS message carried in a DNS-over-HTTPS body, RFC 8484 sec 6 */
+#define DOH_MAX_MESSAGE_SIZE 65535
+
+/**
+ * A DNS-over-HTTPS (RFC 8484) upstream query. On the HTTP/1.1 path it
+ * is a POST with one TLS connection per query (Connection: close).
+ * It is the sq->pending of a serviced query in status serviced_query_DOH.
+ */
+struct doh_query {
+	/** outside network it belongs to */
+	struct outside_network* outnet;
+	/** the serviced query, NULL once detached (finished or cancelled) */
+	struct serviced_query* sq;
+	/** the http comm point, NULL while waiting for a slot */
+	struct comm_point* cp;
+	/** fires at the absolute query deadline; time on the wait list
+	 * counts against it */
+	struct comm_timer* timer;
+	/** fires at the connect deadline (TCP connect plus TLS handshake),
+	 * https-upstream-connect-timeout after the connection started */
+	struct comm_timer* connect_timer;
+	/** zero-delay timer that reports a failed start from the wait list
+	 * outside of the code that started it */
+	struct comm_timer* fail_timer;
+	/** the absolute deadline */
+	struct timeval deadline;
+	/** response body (the DNS message), capped at DOH_MAX_MESSAGE_SIZE;
+	 * allocated when the connection starts */
+	struct sldns_buffer* resp;
+	/** response body was larger than DOH_MAX_MESSAGE_SIZE */
+	int resp_overflow;
+	/** the complete HTTP request: headers and binary DNS body */
+	struct sldns_buffer* req;
+	/** if the response Content-Type was application/dns-message */
+	int ctype_ok;
+	/** value of the response Age header, or -1 if absent */
+	long long age;
+	/** if the query is on the wait list */
+	int on_wait_list;
+	/** next on the wait list */
+	struct doh_query* wait_next;
+	/** prev and next in the list of all live doh queries (outnet) */
+	struct doh_query* all_prev, *all_next;
+	/** the outgoing interface of its connection, for dnstap */
+	struct port_if* pi;
+
+	/* The HTTP/2 path. A query is either on the HTTP/1.1 path (cp or
+	 * wait list), attached to an h2 connection (h2), or on the done
+	 * list, never two of these at once. */
+	/** the DNS message inside req, the body of an HTTP/2 request */
+	uint8_t* msg;
+	/** length of msg */
+	size_t msglen;
+	/** bytes of msg given to nghttp2 so far */
+	size_t msg_off;
+	/** the HTTP/2 connection it is attached to, or NULL */
+	struct doh_h2_conn* h2;
+	/** prev and next in the list of queries of that connection */
+	struct doh_query* h2_prev, *h2_next;
+	/** HTTP/2 stream id, 0 if not submitted on h2 */
+	int32_t stream_id;
+	/** if its HEADERS frame was sent */
+	int h2_sent;
+	/** frames received on the connection when its HEADERS were sent;
+	 * 64 bits, a frame flood cannot wrap it */
+	uint64_t frames_at_send;
+	/** if it was attached to a connection that was not yet open; the
+	 * round trip then counts from the attach, incl. the handshake */
+	int h2_cold;
+	/** :status of the final response, 0 if none yet */
+	int http_status;
+	/** header block in progress: 0 other (trailers), 1 interim (1xx),
+	 * 2 the final response */
+	int h2_block;
+	/** if a content-type header was seen in the final response */
+	int ctype_seen;
+	/** if the response broke a header rule */
+	int h2_bad;
+	/** if the server ended the stream (END_STREAM received) */
+	int h2_end;
+	/** if the query was sent again after REFUSED_STREAM or GOAWAY;
+	 * that happens only once */
+	int h2_requeued;
+	/** if on the outnet done list */
+	int on_done_list;
+	/** when on the done list: dispatch again instead of finishing */
+	int done_requeue;
+	/** when on the done list: the NETEVENT result to deliver */
+	int done_error;
+	/** prev and next on the done list */
+	struct doh_query* done_prev, *done_next;
+};
+
+/** key of the HTTP/2 DoH connection pool and the h1-only list */
+struct doh_h2_key {
+	/** server address, with the port */
+	struct sockaddr_storage addr;
+	/** length of addr */
+	socklen_t addrlen;
+	/** the tls auth name, it is the :authority (malloced) */
+	char* tls_auth_name;
+};
+
+/** state of an HTTP/2 DoH connection */
+enum doh_h2_state {
+	/** TCP connect in progress */
+	doh_h2_connecting = 0,
+	/** TLS handshake in progress */
+	doh_h2_handshake,
+	/** h2 negotiated, takes new streams */
+	doh_h2_open,
+	/** no new streams (GOAWAY, stream ids used up); out of the pool,
+	 * closed when its last stream is done */
+	doh_h2_draining,
+	/** closed or failed, out of the pool; freed by doh_done_timer */
+	doh_h2_dead
+};
+
+/**
+ * HTTP/2 connection to a DNS-over-HTTPS upstream; carries one stream
+ * per query. The I/O is done here on a raw comm point, with nghttp2
+ * in memory mode; netevent's http2 code is server code and not used.
+ */
+struct doh_h2_conn {
+	/** node in outnet->doh_h2_pool, key is &key */
+	rbnode_type node;
+	/** pool key */
+	struct doh_h2_key key;
+	/** outside network it belongs to */
+	struct outside_network* outnet;
+	/** state */
+	enum doh_h2_state state;
+	/** if it is in the pool tree */
+	int in_tree;
+	/** socket, -1 if closed */
+	int fd;
+	/** the outgoing interface it is bound to */
+	struct port_if* pi;
+	/** raw comm point for the events on fd (does not close fd) */
+	struct comm_point* cp;
+	/** the SSL* of the connection, owned here */
+	void* ssl;
+	/** if SSL_read or SSL_write failed with SSL_ERROR_SSL or
+	 * SSL_ERROR_SYSCALL; then there is no SSL_shutdown */
+	int ssl_fatal;
+	/** nghttp2 client session, NULL before h2 is negotiated */
+	struct nghttp2_session* session;
+	/** bytes from nghttp2 to write with SSL_write */
+	uint8_t* outbuf;
+	/** capacity of outbuf */
+	size_t out_cap;
+	/** bytes in outbuf */
+	size_t out_len;
+	/** bytes of outbuf written already */
+	size_t out_off;
+	/** deadline for TCP connect, TLS handshake and the server's h2
+	 * SETTINGS (https-upstream-connect-timeout) */
+	struct comm_timer* connect_timer;
+	/** closes the connection when it has no streams for a while */
+	struct comm_timer* idle_timer;
+	/** zero delay: continues a read that stopped at its limit */
+	struct comm_timer* read_timer;
+	/** runs while a PING is unanswered, any frame received stops it;
+	 * when it fires, the connection is silent */
+	struct comm_timer* ping_timer;
+	/** queries attached to the connection, submitted or waiting for
+	 * the handshake */
+	struct doh_query* q_first, *q_last;
+	/** number of queries attached */
+	int num_queries;
+	/** number of frames received; tells a slow stream on a live
+	 * connection from a silent connection. 64 bits, a hostile
+	 * server's frame flood cannot wrap it */
+	uint64_t frames_in;
+	/** if the server's SETTINGS frame (its preface) was received */
+	int settings_in;
+	/** if a GOAWAY frame was received */
+	int goaway;
+	/** set while the connection is pumped, to stop recursion */
+	int in_pump;
+	/** set when the pump has to run again */
+	int pump_again;
+	/** bytes nghttp2 has allocated for this session */
+	size_t mem;
+	/** prev and next in outnet->doh_h2_all */
+	struct doh_h2_conn* all_prev, *all_next;
+};
+
+/** entry in outnet->doh_h1_only: a server that did not negotiate h2 */
+struct doh_h1_only {
+	/** node in the tree, key is &key */
+	rbnode_type node;
+	/** the key, as for the pool */
+	struct doh_h2_key key;
+	/** until when HTTP/1.1 is used for the server, in seconds */
+	time_t until;
 };
 
 /**
@@ -683,6 +934,9 @@ void pending_delete(struct outside_network* outnet, struct pending* p);
  * @param ssl_upstream: use SSL for upstream queries.
  * @param tls_auth_name: when ssl_upstream is true, use this name to check
  * 	the server's peer certificate.
+ * @param https_path: if not NULL, send the query with DNS-over-HTTPS
+ *	(RFC 8484) POST to this URI path; tls_auth_name is required then and
+ *	is used for SNI, certificate verification and the Host header.
  * @param addr: to which server to send the query.
  * @param addrlen: length of addr.
  * @param zone: name of the zone of the delegation point. wireformat dname.
@@ -705,7 +959,8 @@ void pending_delete(struct outside_network* outnet, struct pending* p);
 struct serviced_query* outnet_serviced_query(struct outside_network* outnet,
 	struct query_info* qinfo, uint16_t flags, int dnssec, int want_dnssec,
 	int nocaps, int check_ratelimit, int tcp_upstream, int ssl_upstream,
-	char* tls_auth_name, struct sockaddr_storage* addr, socklen_t addrlen,
+	char* tls_auth_name, char* https_path,
+	struct sockaddr_storage* addr, socklen_t addrlen,
 	uint8_t* zone, size_t zonelen, struct module_qstate* qstate,
 	comm_point_callback_type* callback, void* callback_arg,
 	struct sldns_buffer* buff, struct module_env* env, int* was_ratelimited,
@@ -858,6 +1113,30 @@ struct comm_point* outnet_comm_point_for_http(struct outside_network* outnet,
 	struct sockaddr_storage* to_addr, socklen_t to_addrlen, int timeout,
 	int ssl, char* host, char* path, struct config_file* cfg, char* etag);
 
+/**
+ * Create http commpoint suitable for communication to the destination,
+ * with a prebuilt request. It also performs connect() to the to_addr.
+ * Like outnet_comm_point_for_http, but the caller supplies the complete
+ * request (headers and body), for DNS-over-HTTPS POST.
+ * @param outnet: outside_network with the comm_base it is attached to,
+ * 	and the tcp_mss.
+ * @param cb: callback function for the commpoint.
+ * @param cb_arg: callback argument for cb.
+ * @param to_addr: intended destination.
+ * @param to_addrlen: length of to_addr.
+ * @param timeout: timeout for the TCP connection, in milliseconds.
+ * @param host: hostname for SNI and certificate verification.
+ * @param req: the complete request, copied into the commpoint buffer.
+ * @param req_len: length of req.
+ * @param pi: returns the outgoing interface that was picked.
+ * @return http_out commpoint, or NULL.
+ */
+struct comm_point* outnet_comm_point_for_http_req(
+	struct outside_network* outnet, comm_point_callback_type* cb,
+	void* cb_arg, struct sockaddr_storage* to_addr, socklen_t to_addrlen,
+	int timeout, char* host, uint8_t* req, size_t req_len,
+	struct port_if** pi);
+
 /** connect tcp connection to addr, 0 on failure */
 int outnet_tcp_connect(int s, struct sockaddr_storage* addr, socklen_t addrlen);
 
@@ -936,6 +1215,121 @@ int serviced_udp_callback(struct comm_point* c, void* arg, int error,
 /** TCP reply or error callback for serviced queries */
 int serviced_tcp_callback(struct comm_point* c, void* arg, int error,
         struct comm_reply* rep);
+
+/**
+ * Stop putting new DNS-over-HTTPS queries on the open HTTP/2
+ * connections, after the TLS configuration changed (fast_reload): they
+ * close once their streams are done, new queries open new connections.
+ * @param outnet: outside network.
+ */
+void outnet_doh_drain_all(struct outside_network* outnet);
+
+/** callback for the http comm point of a DNS-over-HTTPS query */
+int outnet_doh_cb(struct comm_point* c, void* arg, int error,
+	struct comm_reply* rep);
+
+/** callback for the absolute deadline of a DNS-over-HTTPS query */
+void doh_timer_cb(void* arg);
+
+/** zero delay timer callback, frees dead HTTP/2 DoH connections and
+ * delivers a finished HTTP/2 DoH query */
+void doh_done_timer_cb(void* arg);
+
+#ifdef USE_DOH_UPSTREAM_H2
+/** callback for the raw comm point of an HTTP/2 DoH connection */
+int doh_h2_io_cb(struct comm_point* c, void* arg, int error,
+	struct comm_reply* rep);
+
+/** connect deadline of an HTTP/2 DoH connection */
+void doh_h2_connect_timer_cb(void* arg);
+
+/** idle timeout of an HTTP/2 DoH connection */
+void doh_h2_idle_timer_cb(void* arg);
+
+/** continues the read of an HTTP/2 DoH connection */
+void doh_h2_read_timer_cb(void* arg);
+
+/** PING of an HTTP/2 DoH connection not answered in time */
+void doh_h2_ping_timer_cb(void* arg);
+
+/* Unit test entry points for the HTTP/2 protocol layer: a connection
+ * without socket or SSL; the test moves its bytes with an nghttp2
+ * server session. */
+/** new connection to the server of sq, in handshake state, pooled */
+struct doh_h2_conn* doh_h2_test_conn_new(struct outside_network* outnet,
+	struct serviced_query* sq);
+/** attach a query to the connection, as a new query would be */
+int doh_h2_test_attach(struct doh_h2_conn* hc, struct doh_query* doh);
+/** h2 negotiated: start the session, submit the waiting queries */
+int doh_h2_test_open(struct doh_h2_conn* hc);
+/** feed received bytes; returns 0 if the connection died */
+int doh_h2_test_recv(struct doh_h2_conn* hc, const uint8_t* data,
+	size_t len);
+/** bytes to send, as nghttp2_session_mem_send2; 0 if none */
+long doh_h2_test_send(struct doh_h2_conn* hc, const uint8_t** data);
+/** cancel a query's stream, as on its deadline or deletion */
+void doh_h2_test_cancel(struct doh_query* doh);
+/** free the connection; it must have no queries */
+void doh_h2_test_conn_free(struct doh_h2_conn* hc);
+/** remember the server of the connection as h1-only */
+void doh_h2_test_h1_only_set(struct doh_h2_conn* hc);
+/** true if the server of sq is remembered as h1-only; an expired entry
+ * is removed */
+int doh_h2_test_h1_only(struct outside_network* outnet,
+	struct serviced_query* sq);
+#endif /* USE_DOH_UPSTREAM_H2 */
+
+/** compare function of the HTTP/2 DoH pool and h1-only trees */
+int doh_h2_key_cmp(const void* key1, const void* key2);
+
+/** callback for the connect deadline of a DNS-over-HTTPS query */
+void doh_connect_timer_cb(void* arg);
+
+/** callback that reports a DNS-over-HTTPS query that failed to start */
+void doh_fail_timer_cb(void* arg);
+
+/** timer callback, start DNS-over-HTTPS queries from the wait list */
+void doh_start_timer_cb(void* arg);
+
+/**
+ * Subtract the HTTP Age from the TTLs in a DNS message, RFC 8484 sec 5.1.
+ * Walks every RR in the answer, authority and additional sections except
+ * OPT, and floors each TTL at 0.
+ * @param pkt: the DNS message, changed in place.
+ * @param len: length of pkt.
+ * @param age: the Age value in seconds.
+ * @return 0 if the message is malformed (it is then partly changed).
+ */
+int doh_subtract_age(uint8_t* pkt, size_t len, uint32_t age);
+
+/**
+ * Check that the question section of a DNS-over-HTTPS response is the
+ * question that was sent (qname case insensitive, qtype and qclass).
+ * With DoH the DNS ID is 0 (RFC 8484 section 4.1), so this check is what
+ * ties the answer to the query. Exported for the unit test.
+ * @param sq: the serviced query, its qbuf holds the query without the ID.
+ * @param pkt: the response DNS message.
+ * @param len: length of pkt.
+ * @return 0 if the response has not exactly that one question.
+ */
+int doh_question_match(struct serviced_query* sq, uint8_t* pkt, size_t len);
+
+/**
+ * Build the HTTP/1.1 POST request for a DNS-over-HTTPS query (RFC 8484
+ * sec 4.1), with Host, User-Agent, Accept, Content-Type, Content-Length
+ * and Connection: close, followed by the binary DNS message.
+ * @param buf: buffer to put the request in; cleared first, flipped after.
+ * @param host: the HTTP host.
+ * @param port: the server port; appended to the Host header as ":port"
+ *	when it is not 443 (RFC 9112 section 3.2).
+ * @param path: the URI path, starts with '/'.
+ * @param msg: the DNS message.
+ * @param msglen: length of msg.
+ * @param cfg: for the User-Agent setting, or NULL for none.
+ * @return 0 if it does not fit.
+ */
+int doh_build_request(struct sldns_buffer* buf, char* host, int port,
+	char* path, uint8_t* msg, size_t msglen, struct config_file* cfg);
 
 /** compare function of pending rbtree */
 int pending_cmp(const void* key1, const void* key2);

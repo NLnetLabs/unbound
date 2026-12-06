@@ -223,6 +223,8 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_ITER_SCRUB_PROMISCUOUS VAR_LOG_THREAD_ID
 %token VAR_HARDEN_CNAME_FOLLOW VAR_ITER_SCRUB_GLUE_COUNT VAR_DELEGPT_MAX_ADDR
 %token VAR_DELEGPT_MAX_NS
+%token VAR_FORWARD_HTTPS_UPSTREAM VAR_FORWARD_HTTPS_PATH
+%token VAR_HTTPS_UPSTREAM_CONNECT_TIMEOUT VAR_HTTPS_UPSTREAM_IDLE_TIMEOUT
 
 %%
 toplevelvars: /* empty */ | toplevelvars toplevelvar ;
@@ -368,7 +370,9 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_val_hash_attempts | server_iter_scrub_rrsig |
 	server_harden_unverified_glue | server_log_time_iso | server_iter_scrub_promiscuous |
 	server_harden_cname_follow | server_iter_scrub_glue_count |
-	server_delegpt_max_addr | server_delegpt_max_ns
+	server_delegpt_max_addr | server_delegpt_max_ns |
+	server_https_upstream_connect_timeout |
+	server_https_upstream_idle_timeout
 	;
 stub_clause: stubstart contents_stub
 	{
@@ -422,7 +426,8 @@ forwardstart: VAR_FORWARD_ZONE
 contents_forward: contents_forward content_forward
 	| ;
 content_forward: forward_name | forward_host | forward_addr | forward_first |
-	forward_no_cache | forward_ssl_upstream | forward_tcp_upstream
+	forward_no_cache | forward_ssl_upstream | forward_tcp_upstream |
+	forward_https_upstream | forward_https_path
 	;
 view_clause: viewstart contents_view
 	{
@@ -3262,6 +3267,26 @@ forward_tcp_upstream: VAR_FORWARD_TCP_UPSTREAM STRING_ARG
                 free($2);
         }
         ;
+forward_https_upstream: VAR_FORWARD_HTTPS_UPSTREAM STRING_ARG
+	{
+		OUTYY(("P(forward-https-upstream:%s)\n", $2));
+		if(strcmp($2, "yes") != 0 && strcmp($2, "no") != 0)
+			yyerror("expected yes or no.");
+		else cfg_parser->cfg->forwards->https_upstream =
+			(strcmp($2, "yes")==0);
+		free($2);
+	}
+	;
+forward_https_path: VAR_FORWARD_HTTPS_PATH STRING_ARG
+	{
+		OUTYY(("P(forward-https-path:%s)\n", $2));
+		/* RFC 8484 section 3: the URI template is an absolute path */
+		if($2[0] != '/')
+			yyerror("forward-https-path must start with '/'");
+		free(cfg_parser->cfg->forwards->https_path);
+		cfg_parser->cfg->forwards->https_path = $2;
+	}
+	;
 auth_name: VAR_NAME STRING_ARG
 	{
 		OUTYY(("P(name:%s)\n", $2));
@@ -4286,6 +4311,28 @@ server_max_global_quota: VAR_MAX_GLOBAL_QUOTA STRING_ARG
 		if(atoi($2) == 0 && strcmp($2, "0") != 0)
 			yyerror("number expected");
 		else cfg_parser->cfg->max_global_quota = atoi($2);
+		free($2);
+	}
+	;
+server_https_upstream_connect_timeout: VAR_HTTPS_UPSTREAM_CONNECT_TIMEOUT STRING_ARG
+	{
+		OUTYY(("P(server_https_upstream_connect_timeout:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if (atoi($2) < 1)
+			yyerror("https-upstream-connect-timeout must be > 0");
+		else cfg_parser->cfg->https_upstream_connect_timeout = atoi($2);
+		free($2);
+	}
+	;
+server_https_upstream_idle_timeout: VAR_HTTPS_UPSTREAM_IDLE_TIMEOUT STRING_ARG
+	{
+		OUTYY(("P(server_https_upstream_idle_timeout:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if (atoi($2) < 1)
+			yyerror("https-upstream-idle-timeout must be > 0");
+		else cfg_parser->cfg->https_upstream_idle_timeout = atoi($2);
 		free($2);
 	}
 	;

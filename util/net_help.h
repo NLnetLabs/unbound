@@ -222,10 +222,13 @@ int netblockstrtoaddr(const char* ip, int port, struct sockaddr_storage* addr,
  * @param addr: where to store sockaddr.
  * @param addrlen: length of stored sockaddr is returned.
  * @param auth_name: returned pointer to tls_auth_name, or NULL if none.
+ * @param default_tls_port: port used when a "#tls-auth-name" is given
+ *	without "@port". UNBOUND_DNS_OVER_TLS_PORT (853) for DNS-over-TLS,
+ *	UNBOUND_DNS_OVER_HTTPS_PORT (443) for DNS-over-HTTPS upstreams.
  * @return 0 on error.
  */
 int authextstrtoaddr(char* str, struct sockaddr_storage* addr,
-	socklen_t* addrlen, char** auth_name);
+	socklen_t* addrlen, char** auth_name, int default_tls_port);
 
 /**
  * Convert domain string, with "@port" appendix, to dname.
@@ -236,9 +239,12 @@ int authextstrtoaddr(char* str, struct sockaddr_storage* addr,
  * @param str: the string
  * @param port: pointer to be assigned the parsed port value.
  * @param auth_name: returned pointer to tls_auth_name, or NULL if none.
+ * @param default_tls_port: port used when a "#tls-auth-name" is given
+ *	without "@port", see authextstrtoaddr.
  * @return pointer to the dname.
  */
-uint8_t* authextstrtodname(char* str, int* port, char** auth_name);
+uint8_t* authextstrtodname(char* str, int* port, char** auth_name,
+	int default_tls_port);
 
 /**
  * Store port number into sockaddr structure
@@ -534,6 +540,15 @@ void* incoming_ssl_fd(void* sslctx, int fd);
  * @return SSL or NULL on alloc failure
  */
 void* outgoing_ssl_fd(void* sslctx, int fd);
+
+/**
+ * Offer the ALPN protocols of a DNS-over-HTTPS upstream connection, "h2"
+ * and then "http/1.1", on an outgoing SSL. Only the SSL is changed, not
+ * its SSL_CTX, so DNS-over-TLS connections keep offering no ALPN.
+ * @param ssl: the SSL* from outgoing_ssl_fd.
+ * @return 0 on failure, or when SSL_set_alpn_protos is not available.
+ */
+int outgoing_ssl_alpn_doh(void* ssl);
 
 /**
  * check if authname SSL functionality is available, false if not

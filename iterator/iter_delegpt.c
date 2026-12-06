@@ -85,6 +85,12 @@ struct delegpt* delegpt_copy(struct delegpt* dp, struct regional* region)
 	copy->has_parent_side_NS = dp->has_parent_side_NS;
 	copy->ssl_upstream = dp->ssl_upstream;
 	copy->tcp_upstream = dp->tcp_upstream;
+	copy->https_upstream = dp->https_upstream;
+	if(dp->https_path) {
+		copy->https_path = regional_strdup(region, dp->https_path);
+		if(!copy->https_path)
+			return NULL;
+	}
 	for(ns = dp->nslist; ns; ns = ns->next) {
 		if(!delegpt_add_ns(copy, region, ns->name, ns->lame,
 			ns->tls_auth_name, ns->port))
@@ -665,6 +671,7 @@ void delegpt_free_mlc(struct delegpt* dp)
 		free(a);
 		a = na;
 	}
+	free(dp->https_path);
 	free(dp->name);
 	free(dp);
 }

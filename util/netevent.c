@@ -5067,6 +5067,166 @@ http_moveover_buffer(sldns_buffer* buf)
 	sldns_buffer_set_position(buf, len);
 }
 
+/** largest DNS message in a DNS-over-HTTPS body, RFC 8484 section 6 */
+#define HTTP_DOH_MAX_BODY 65535
+
+/** match a header line against a header name, case insensitive, and
+ * return the value after the colon and optional whitespace, or NULL */
+static char*
+http_header_value(char* line, const char* name)
+{
+	size_t n = strlen(name);
+	if(strncasecmp(line, name, n) != 0 || line[n] != ':')
+		return NULL;
+	line += n+1;
+	while(*line == ' ' || *line == '\t')
+		line++;
+	return line;
+}
+
+/** true if c is a decimal digit, RFC 5234 DIGIT */
+#define HTTP_IS_DIGIT(c) ((c) >= '0' && (c) <= '9')
+
+/** true if the rest of the string is only whitespace */
+static int
+http_only_ws(const char* s)
+{
+	while(*s == ' ' || *s == '\t')
+		s++;
+	return *s == 0;
+}
+
+int
+http_process_initial_header_doh(struct comm_point* c, char* line)
+{
+	char* v;
+	if(c->http_doh_in_1xx) {
+		/* RFC 9110 section 15.2: skip the header block of an
+		 * interim response; after its empty line comes the next
+		 * status line. Its headers do not describe the final
+		 * response, so none of them are recorded. */
+		if(line[0] == 0) {
+			c->http_doh_in_1xx = 0;
+			c->http_doh_status_ok = 0;
+		}
+		return 1;
+	}
+	if(!c->http_doh_status_ok) {
+		/* the status line; accept only HTTP/1.1 2xx (HTTP/1.0 or
+		 * any other status fails) */
+		if(strncmp(line, "HTTP/1.1 ", 9) != 0 ||
+			(line[9] != '1' && line[9] != '2') ||
+			!HTTP_IS_DIGIT(line[10]) ||
+			!HTTP_IS_DIGIT(line[11]) ||
+			(line[12] != ' ' && line[12] != 0) ||
+			strncmp(line+9, "101", 3) == 0) {
+			verbose(VERB_QUERY, "DNS-over-HTTPS: bad http status "
+				"line: %s", line);
+			return 0;
+		}
+		if(line[9] == '1') {
+			/* RFC 9110 section 15.2: a client MUST be able to
+			 * parse 1xx responses before the final response,
+			 * even if it does not expect one. 101 Switching
+			 * Protocols is refused above, nothing was asked
+			 * to upgrade. The deadline timer bounds a server
+			 * that sends only interim responses. */
+			verbose(VERB_ALGO, "DNS-over-HTTPS: skip interim "
+				"response: %s", line);
+			c->http_doh_in_1xx = 1;
+			return 1;
+		}
+		c->http_doh_status_ok = 1;
+		return 1;
+	}
+	if((v = http_header_value(line, "Content-Length")) != NULL) {
+		char* end = NULL;
+		long long cl;
+		/* RFC 9110 section 8.6: 1*DIGIT, no sign */
+		if(!HTTP_IS_DIGIT(v[0])) {
+			verbose(VERB_QUERY, "DNS-over-HTTPS: invalid "
+				"Content-Length: %s", v);
+			return 0;
+		}
+		errno = 0;
+		cl = strtoll(v, &end, 10);
+		if(end == v || errno != 0 || cl < 0 || !http_only_ws(end)) {
+			verbose(VERB_QUERY, "DNS-over-HTTPS: invalid "
+				"Content-Length: %s", v);
+			return 0;
+		}
+		/* RFC 9112 section 6.3 item 5: Content-Length values that
+		 * differ are an unrecoverable error; equal ones are not */
+		if(c->http_doh_cl_seen && c->http_doh_cl != cl) {
+			verbose(VERB_QUERY, "DNS-over-HTTPS: conflicting "
+				"Content-Length headers: " ARG_LL "d and %s",
+				c->http_doh_cl, v);
+			return 0;
+		}
+		c->http_doh_cl_seen = 1;
+		c->http_doh_cl = cl;
+		if(!c->http_is_chunked) {
+			if(cl > HTTP_DOH_MAX_BODY) {
+				verbose(VERB_QUERY, "DNS-over-HTTPS: "
+					"Content-Length %s exceeds 65535", v);
+				return 0;
+			}
+			c->tcp_byte_count = (size_t)cl;
+		}
+	} else if((v = http_header_value(line, "Transfer-Encoding"))
+		!= NULL) {
+		if(strncasecmp(v, "chunked", 7) != 0 || !http_only_ws(v+7)) {
+			verbose(VERB_QUERY, "DNS-over-HTTPS: unsupported "
+				"Transfer-Encoding: %s", v);
+			return 0;
+		}
+		c->tcp_byte_count = 0;
+		c->http_is_chunked = 1;
+	} else if((v = http_header_value(line, "Content-Type")) != NULL) {
+		/* RFC 9110 section 8.3: Content-Type is a single value;
+		 * a second one makes the media type ambiguous */
+		if(c->http_doh_ctype_seen) {
+			verbose(VERB_QUERY, "DNS-over-HTTPS: repeated "
+				"Content-Type header: %s", v);
+			return 0;
+		}
+		c->http_doh_ctype_seen = 1;
+		/* RFC 8484 section 6, parameters after ';' are ignored */
+		c->http_doh_ctype_ok = (strncasecmp(v,
+			"application/dns-message", 23) == 0 &&
+			(v[23] == 0 || v[23] == ';' || v[23] == ' ' ||
+			v[23] == '\t'));
+	} else if((v = http_header_value(line, "Age")) != NULL) {
+		/* RFC 8484 section 5.1, the TTLs are decreased by Age */
+		char* end = NULL;
+		long long age;
+		/* RFC 9111 section 5.1: 1*DIGIT, no sign */
+		errno = 0;
+		age = HTTP_IS_DIGIT(v[0])?strtoll(v, &end, 10):-1;
+		if(end != NULL && end != v && errno == 0 && age >= 0 &&
+			http_only_ws(end))
+			c->http_doh_age = age;
+		else	verbose(VERB_ALGO, "DNS-over-HTTPS: ignored invalid "
+				"Age: %s", v);
+	} else if(line[0] == 0) {
+		/* end of headers; a close-delimited body, or an empty one,
+		 * cannot be a complete DNS message */
+		if(!c->http_is_chunked && c->tcp_byte_count == 0) {
+			verbose(VERB_QUERY, "DNS-over-HTTPS: response has no "
+				"Content-Length, or an empty body");
+			return 0;
+		}
+		c->http_in_headers = 0;
+		if(c->http_is_chunked)
+			c->http_in_chunk_headers = 1;
+		http_moveover_buffer(c->buffer);
+		sldns_buffer_flip(c->buffer);
+		return 1;
+	}
+	/* ignore other headers */
+	return 1;
+}
+
 /** a http header is complete, process it */
 static int
 http_process_initial_header(struct comm_point* c)
@@ -5074,6 +5234,8 @@ http_process_initial_header(struct comm_point* c)
 	char* line = http_header_line(c->buffer);
 	if(!line) return 1;
 	verbose(VERB_ALGO, "http header: %s", line);
+	if(c->http_doh)
+		return http_process_initial_header_doh(c, line);
 	if(strncasecmp(line, "HTTP/1.1 ", 9) == 0) {
 		/* check returncode */
 		if(line[9] != '2') {

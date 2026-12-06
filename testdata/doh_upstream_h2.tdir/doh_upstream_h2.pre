@@ -1,0 +1,88 @@
+# #-- doh_upstream_h2.pre--#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+
+PRE="../.."
+. ../common.sh
+
+# the test server needs the Python 'h2' package (hyper-h2), for example
+# in a virtual environment: python3 -m venv v; v/bin/pip install h2;
+# then PYTHON=v/bin/python
+PYTHON="${PYTHON:-python3}"
+if ! $PYTHON -c 'import ssl, asyncio, h2.connection, hyperframe' >/dev/null 2>&1; then
+	skip_test "no python3 with ssl and the h2 package"
+fi
+# the server relaxes the stream limit of h2 4.x through
+# H2Connection.open_inbound_streams
+if ! $PYTHON -c 'import sys, h2, h2.connection; sys.exit(0 if int(h2.__version__.split(".")[0]) >= 4 and hasattr(h2.connection.H2Connection, "open_inbound_streams") else 1)' >/dev/null 2>&1; then
+	skip_test "needs the python h2 package version 4 or later"
+fi
+if ! dig -v >/dev/null 2>&1; then
+	skip_test "no dig"
+fi
+# HTTP/2 upstream: nghttp2 and a per-connection ALPN offer
+if grep "define HAVE_SSL " $PRE/config.h >/dev/null 2>&1 && \
+	grep "define USE_DOH_UPSTREAM_H2 1" $PRE/config.h >/dev/null 2>&1; then
+	:
+else
+	skip_test "no HTTP/2 DNS-over-HTTPS upstream in this build"
+fi
+if grep "define HAVE_SSL_SET1_DNSNAME\|define HAVE_SSL_SET1_HOST\|define HAVE_X509_VERIFY_PARAM_SET1_HOST" $PRE/config.h >/dev/null 2>&1; then
+	:
+else
+	skip_test "no host name verification in the SSL library"
+fi
+
+get_random_port 11
+UNBOUND_PORT=$RND_PORT
+CONTROL_PORT=$(($RND_PORT + 1))
+MUX_PORT=$(($RND_PORT + 2))
+MCS_PORT=$(($RND_PORT + 3))
+GOAWAY_PORT=$(($RND_PORT + 4))
+SILENT_PORT=$(($RND_PORT + 5))
+RESET_PORT=$(($RND_PORT + 6))
+H1_PORT=$(($RND_PORT + 7))
+HOLDGO_PORT=$(($RND_PORT + 8))
+NOSET_PORT=$(($RND_PORT + 9))
+FLOOD_PORT=$(($RND_PORT + 10))
+for v in UNBOUND_PORT CONTROL_PORT MUX_PORT MCS_PORT GOAWAY_PORT \
+	SILENT_PORT RESET_PORT H1_PORT HOLDGO_PORT NOSET_PORT FLOOD_PORT PYTHON; do
+	eval echo "$v=\$$v" >> .tpkg.var.test
+done
+
+# the test certificates: ca.pem, a test CA (passed with tls-cert-bundle),
+# and server.pem with server.key, for doh.test, signed by it
+
+# start the h2 test server
+$PYTHON doh_upstream_h2_server.py server.pem server.key server.log \
+	mux=$MUX_PORT mcs1=$MCS_PORT goaway=$GOAWAY_PORT \
+	silent=$SILENT_PORT reset=$RESET_PORT h1=$H1_PORT \
+	mcs1=$HOLDGO_PORT nosettings=$NOSET_PORT \
+	>server.out 2>&1 &
+SERVER_PID=$!
+echo "SERVER_PID=$SERVER_PID" >> .tpkg.var.test
+wait_logfile server.log "started" 10
+
+# make config file
+sed -e 's/@PORT\@/'$UNBOUND_PORT'/' -e 's/@CONTROLPORT\@/'$CONTROL_PORT'/' \
+	-e 's/@MUXPORT\@/'$MUX_PORT'/' -e 's/@MCSPORT\@/'$MCS_PORT'/' \
+	-e 's/@GOAWAYPORT\@/'$GOAWAY_PORT'/' \
+	-e 's/@SILENTPORT\@/'$SILENT_PORT'/' \
+	-e 's/@RESETPORT\@/'$RESET_PORT'/' -e 's/@H1PORT\@/'$H1_PORT'/' \
+	-e 's/@HOLDGOPORT\@/'$HOLDGO_PORT'/' -e 's/@NOSETPORT\@/'$NOSET_PORT'/' \
+	-e 's/@FLOODPORT\@/'$FLOOD_PORT'/' \
+	< doh_upstream_h2.conf > ub.conf
+# start unbound in the background; the subshell records its exit status,
+# so that the test can check that 'unbound-control stop' exits cleanly.
+# stderr goes to the log too, for sanitizer reports.
+(
+	$PRE/unbound -d -c ub.conf >unbound.log 2>&1
+	echo "$?" > unbound.exit
+) &
+wait_unbound_up unbound.log
+UNBOUND_PID=`cat unbound.pid`
+echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+
+cat .tpkg.var.test

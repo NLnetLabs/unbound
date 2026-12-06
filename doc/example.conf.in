@@ -1188,6 +1188,12 @@ server:
 	# max-reuse-tcp-queries: 200
 	# Timeout in milliseconds for TCP queries to auth servers.
 	# tcp-auth-query-timeout: 3000
+	# Timeout in milliseconds for the TCP connect and TLS handshake of
+	# a DNS-over-HTTPS upstream query (forward-https-upstream).
+	# https-upstream-connect-timeout: 1500
+	# Timeout in milliseconds after which an idle HTTP/2 connection to a
+	# DNS-over-HTTPS upstream is closed.
+	# https-upstream-idle-timeout: 30000
 
 
 # Python config section. To enable:
@@ -1277,6 +1283,15 @@ remote-control:
 # 	forward-tcp-upstream: no
 # 	forward-tls-upstream: no
 #	forward-no-cache: no
+# DNS-over-HTTPS (RFC 8484) forwarder. Every forward-addr needs a #name,
+# the port defaults to 443, and tls-cert-bundle (or tls-system-cert) must
+# be set.
+# forward-zone:
+# 	name: "."
+# 	forward-https-upstream: yes
+# 	forward-https-path: "/dns-query"
+# 	forward-addr: 1.1.1.1#cloudflare-dns.com
+# 	forward-addr: 8.8.8.8#dns.google
 # forward-zone:
 # 	name: "example.org"
 # 	forward-host: fwd.example.com

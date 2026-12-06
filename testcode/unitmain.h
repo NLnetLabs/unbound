@@ -86,6 +86,8 @@ void zonemd_test(void);
 void tcpreuse_test(void);
 /** unit test for doq functions */
 void doq_test(void);
+/** unit test for DNS-over-HTTPS upstream functions */
+void doh_test(void);
 /** unit test for infra cache functions */
 void infra_test(void);
 

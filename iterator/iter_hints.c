@@ -225,7 +225,8 @@ read_stubs_host(struct config_stub* s, struct delegpt* dp)
 	int port;
 	for(p = s->hosts; p; p = p->next) {
 		log_assert(p->str);
-		dname = authextstrtodname(p->str, &port, &tls_auth_name);
+		dname = authextstrtodname(p->str, &port, &tls_auth_name,
+			UNBOUND_DNS_OVER_TLS_PORT);
 		if(!dname) {
 			log_err("cannot parse stub %s nameserver name: '%s'", 
 				s->name, p->str);
@@ -261,7 +262,8 @@ read_stubs_addr(struct config_stub* s, struct delegpt* dp)
 	char* auth_name;
 	for(p = s->addrs; p; p = p->next) {
 		log_assert(p->str);
-		if(!authextstrtoaddr(p->str, &addr, &addrlen, &auth_name)) {
+		if(!authextstrtoaddr(p->str, &addr, &addrlen, &auth_name,
+			UNBOUND_DNS_OVER_TLS_PORT)) {
 			log_err("cannot parse stub %s ip address: '%s'", 
 				s->name, p->str);
 			return 0;

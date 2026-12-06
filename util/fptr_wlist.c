@@ -112,6 +112,7 @@ fptr_whitelist_comm_point(comm_point_callback_type *fptr)
 	else if(fptr == &auth_xfer_probe_udp_callback) return 1;
 	else if(fptr == &auth_xfer_transfer_tcp_callback) return 1;
 	else if(fptr == &auth_xfer_transfer_http_callback) return 1;
+	else if(fptr == &outnet_doh_cb) return 1;
 	return 0;
 }
 
@@ -123,6 +124,9 @@ fptr_whitelist_comm_point_raw(comm_point_callback_type *fptr)
 	else if(fptr == &remote_accept_callback) return 1;
 	else if(fptr == &remote_control_callback) return 1;
 	else if(fptr == &fast_reload_client_callback) return 1;
+#ifdef USE_DOH_UPSTREAM_H2
+	else if(fptr == &doh_h2_io_cb) return 1;
+#endif
 	return 0;
 }
 
@@ -148,6 +152,17 @@ fptr_whitelist_comm_timer(void (*fptr)(void*))
 	else if(fptr == &auth_xfer_transfer_timer_callback) return 1;
 	else if(fptr == &mesh_serve_expired_callback) return 1;
 	else if(fptr == &serviced_timer_cb) return 1;
+	else if(fptr == &doh_timer_cb) return 1;
+	else if(fptr == &doh_connect_timer_cb) return 1;
+	else if(fptr == &doh_fail_timer_cb) return 1;
+	else if(fptr == &doh_start_timer_cb) return 1;
+	else if(fptr == &doh_done_timer_cb) return 1;
+#ifdef USE_DOH_UPSTREAM_H2
+	else if(fptr == &doh_h2_connect_timer_cb) return 1;
+	else if(fptr == &doh_h2_idle_timer_cb) return 1;
+	else if(fptr == &doh_h2_read_timer_cb) return 1;
+	else if(fptr == &doh_h2_ping_timer_cb) return 1;
+#endif
 #ifdef USE_DNSTAP
 	else if(fptr == &mq_wakeup_cb) return 1;
 #endif
@@ -246,6 +261,7 @@ fptr_whitelist_rbtree_cmp(int (*fptr) (const void *, const void *))
 	else if(fptr == &fwd_cmp) return 1;
 	else if(fptr == &pending_cmp) return 1;
 	else if(fptr == &serviced_cmp) return 1;
+	else if(fptr == &doh_h2_key_cmp) return 1;
 	else if(fptr == &reuse_cmp) return 1;
 	else if(fptr == &reuse_id_cmp) return 1;
 	else if(fptr == &name_tree_compare) return 1;
@@ -363,8 +379,9 @@ fptr_whitelist_modenv_send_query(struct outbound_entry* (*fptr)(
 	struct query_info* qinfo, uint16_t flags, int dnssec, int want_dnssec,
 	int nocaps, int check_ratelimit, struct sockaddr_storage* addr,
 	socklen_t addrlen, uint8_t* zone, size_t zonelen, int tcp_upstream,
-	int ssl_upstream, char* tls_auth_name, struct module_qstate* q,
-	int* was_ratelimited, int* ratelimit_incremented))
+	int ssl_upstream, char* tls_auth_name, char* https_path,
+	struct module_qstate* q, int* was_ratelimited,
+	int* ratelimit_incremented))
 {
 	if(fptr == &worker_send_query) return 1;
 	else if(fptr == &libworker_send_query) return 1;

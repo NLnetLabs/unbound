@@ -2776,10 +2776,12 @@ parse_delegpt(RES* ssl, char* args, uint8_t* nm)
 			p = skipwhite(p); /* position at next spot */
 		}
 		/* parse address */
-		if(!authextstrtoaddr(todo, &addr, &addrlen, &auth_name)) {
+		if(!authextstrtoaddr(todo, &addr, &addrlen, &auth_name,
+			UNBOUND_DNS_OVER_TLS_PORT)) {
 			uint8_t* dname= NULL;
 			int port;
-			dname = authextstrtodname(todo, &port, &auth_name);
+			dname = authextstrtodname(todo, &port, &auth_name,
+				UNBOUND_DNS_OVER_TLS_PORT);
 			if(!dname) {
 				(void)ssl_printf(ssl, "error cannot parse"
 					" '%s'\n", todo);
@@ -6301,6 +6303,8 @@ fr_atomic_copy_cfg(struct config_file* oldcfg, struct config_file* cfg,
 	COPY_VAR_size_t(max_reuse_tcp_queries);
 	COPY_VAR_int(tcp_reuse_timeout);
 	COPY_VAR_int(tcp_auth_query_timeout);
+	COPY_VAR_int(https_upstream_connect_timeout);
+	COPY_VAR_int(https_upstream_idle_timeout);
 	COPY_VAR_int(tcp_upstream);
 	COPY_VAR_int(udp_upstream_without_downstream);
 	COPY_VAR_int(tcp_mss);
@@ -8168,9 +8172,17 @@ fr_worker_pickup_outside_network(struct worker* worker)
 	outnet->max_reuse_tcp_queries = cfg->max_reuse_tcp_queries;
 	outnet->tcp_reuse_timeout = cfg->tcp_reuse_timeout;
 	outnet->tcp_auth_query_timeout = cfg->tcp_auth_query_timeout;
+	outnet->https_upstream_connect_timeout =
+		cfg->https_upstream_connect_timeout;
+	outnet->https_upstream_idle_timeout =
+		cfg->https_upstream_idle_timeout;
 	outnet->delayclose = cfg->delay_close;
-	if(worker->daemon->fast_reload_thread->sslctxs_changed)
+	if(worker->daemon->fast_reload_thread->sslctxs_changed) {
 		outnet->sslctx = worker->daemon->connect_dot_sslctx;
+		/* pooled DNS-over-HTTPS connections were verified with the
+		 * old SSL_CTX */
+		outnet_doh_drain_all(outnet);
+	}
 	if(outnet->delayclose) {
 #ifndef S_SPLINT_S
 		outnet->delay_tv.tv_sec = cfg->delay_close/1000;

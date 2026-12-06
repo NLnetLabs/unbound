@@ -1,0 +1,561 @@
+# #-- doh_upstream.test --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+
+PRE="../.."
+. ../common.sh
+
+CTRL="$PRE/unbound-control -c ub.conf"
+
+fail () {
+	echo "FAILED: $1"
+	echo "> cat logfiles"
+	cat outfile 2>/dev/null
+	echo "> responder.log"
+	cat responder.log
+	echo "> unbound.log"
+	cat unbound.log
+	exit 1
+}
+
+# query <name> <type> [dig options]: the answer goes into outfile
+query () {
+	local name=$1 type=$2
+	shift 2
+	dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=30 "$@" $name $type \
+		>outfile 2>&1
+	cat outfile
+}
+
+# expect_rcode <name> <type> <rcode> [dig options]
+expect_rcode () {
+	local name=$1 type=$2 rcode=$3
+	shift 3
+	echo "> query $name $type, expect $rcode"
+	query $name $type "$@"
+	if ! grep "status: $rcode," outfile >/dev/null; then
+		fail "$name $type did not give $rcode"
+	fi
+}
+
+# expect_log <file> <fixed string>
+expect_log () {
+	if ! grep -F -- "$2" $1 >/dev/null; then
+		fail "$1 does not have: $2"
+	fi
+	echo "$1 has: $2"
+}
+
+alive () {
+	if ! kill -0 $UNBOUND_PID 2>/dev/null; then
+		fail "unbound (pid $UNBOUND_PID) is not running"
+	fi
+}
+
+# number of requests the responder got on a path
+reqcount () {
+	grep -c " REQ POST $1 " responder.log
+}
+
+# wait_count <command> <min> <seconds>: wait until the command prints a
+# number >= min
+wait_count () {
+	local i=0 n
+	while test $i -lt $(($3 * 10)); do
+		n=`$1`
+		if test "$n" -ge "$2"; then
+			return 0
+		fi
+		sleep 0.1
+		i=$((i+1))
+	done
+	return 1
+}
+
+peerclosed_slow () {
+	grep -c "PEERCLOSED /slow " responder.log
+}
+req_slow () {
+	reqcount /slow
+}
+
+# check_closed_fast <number of earlier PEERCLOSED lines>: the connections
+# closed since then were closed by the control command, well before the
+# 3000 msec query deadline would have closed them
+check_closed_fast () {
+	grep "PEERCLOSED /slow " responder.log | tail -n +$(($1 + 1)) | \
+		sed -e 's/.*after=//' > closed
+	echo "held connections closed after (msec): "`cat closed`
+	while read t; do
+		if test "$t" -ge 2500; then
+			fail "a held connection was closed after $t msec, not by the command"
+		fi
+	done < closed
+}
+
+teststep "normal answers"
+expect_rcode www.zok.test. A NOERROR
+if ! grep "^www.zok.test.	*300	IN	A	192.0.2.1" outfile >/dev/null; then
+	fail "A answer not OK"
+fi
+expect_rcode www.zok.test. AAAA NOERROR
+grep "2001:db8::1" outfile >/dev/null || fail "AAAA answer not OK"
+expect_rcode nxname.zok.test. A NXDOMAIN
+# the request: POST, DNS ID 0 (RFC 8484 section 4.1), the headers;
+# Host carries the port, since it is not 443 (RFC 9112 section 3.2)
+expect_log responder.log "REQ POST /ok id=0 "
+if grep " REQ POST /ok " responder.log | grep -v "host=doh.test:$TLS_PORT ctype=application/dns-message accept=application/dns-message conn=close" >/dev/null; then
+	fail "a request has the wrong headers"
+fi
+if grep " REQ " responder.log | grep -v " id=0 " >/dev/null; then
+	fail "a request has a DNS ID that is not 0"
+fi
+# Content-Length matches the body
+grep " REQ POST /ok " responder.log | sed -e 's/.* cl=\([0-9]*\) .*bodylen=\([0-9]*\) .*/\1 \2/' | while read cl bl; do
+	if test "$cl" != "$bl"; then
+		echo "Content-Length $cl but body $bl"
+		exit 1
+	fi
+done || fail "Content-Length does not match the body"
+expect_log unbound.log "DNS-over-HTTPS POST https://doh.test/ok to 127.0.0.1 port $TLS_PORT"
+
+if test "$H2" = yes; then
+teststep "HTTP/1.1 fallback: the responder offers no ALPN"
+# the first connection offered h2; the server picked nothing, so its
+# queries went over HTTP/1.1, and the server is h1-only for 600 s: one
+# probe handshake, then one handshake per HTTP/1.1 request
+expect_log unbound.log "(doh.test): ALPN '', no h2: use HTTP/1.1 for 600 seconds"
+tls=`grep -c " TLS alpn=" responder.log`
+req=`grep -c " REQ " responder.log`
+echo "TLS handshakes $tls, HTTP/1.1 requests $req"
+if test "$tls" -ne $((req + 1)); then
+	fail "expected $((req + 1)) handshakes, one h2 probe and one per request"
+fi
+if grep " TLS alpn=" responder.log | grep -v "alpn=None" >/dev/null; then
+	fail "the responder negotiated an ALPN protocol"
+fi
+fi
+
+teststep "lowercase headers without a space, chunked body, TXT over 4 KB"
+expect_rcode www.zlc.test. A NOERROR
+grep "192.0.2.1" outfile >/dev/null || fail "lc answer not OK"
+expect_rcode www.zchunked.test. A NOERROR
+grep "192.0.2.1" outfile >/dev/null || fail "chunked answer not OK"
+expect_rcode www.zbig.test. TXT NOERROR +tcp
+size=`grep "MSG SIZE" outfile | sed -e 's/.*rcvd: //'`
+if test -z "$size" || test "$size" -lt 4096; then
+	fail "TXT answer is $size bytes, expected over 4096"
+fi
+echo "TXT answer of $size bytes"
+
+teststep "Age header subtraction (RFC 8484 section 5.1)"
+expect_rcode www.zage.test. A NOERROR
+ttl=`grep "^www.zage.test." outfile | awk '{print $2}'`
+echo "TTL with Age: 100 is $ttl"
+if test -z "$ttl" || test "$ttl" -gt 200 || test "$ttl" -lt 190; then
+	fail "TTL $ttl, expected 300 - Age 100 = 200"
+fi
+
+teststep "error responses fail cleanly"
+for m in 400 505 http10 html close trunc huge hugechunked mismatch; do
+	expect_rcode www.z$m.test. A SERVFAIL
+	n=`reqcount /$m`
+	echo "/$m got $n requests"
+	if test "$n" -lt 1; then
+		fail "no request for /$m"
+	fi
+	alive
+done
+expect_log unbound.log "bad http status line: HTTP/1.1 400"
+expect_log unbound.log "bad http status line: HTTP/1.1 505"
+expect_log unbound.log "bad http status line: HTTP/1.0 200"
+expect_log unbound.log "response Content-Type is not application/dns-message"
+expect_log unbound.log "response has no Content-Length, or an empty body"
+expect_log unbound.log "Content-Length 70000 exceeds 65535"
+expect_log unbound.log "response body over 65535 bytes, abort"
+expect_log unbound.log "response question does not match the query"
+
+teststep "wrong certificate name"
+expect_rcode www.zbadname.test. A SERVFAIL
+if test "$H2" = yes; then
+	# the h2 probe connection fails the verification, before any request
+	expect_log unbound.log "(wrong.test): new connection, offer ALPN h2"
+else
+	expect_log unbound.log "DNS-over-HTTPS POST https://wrong.test/ok"
+fi
+expect_log unbound.log "certificate verify failed"
+# no request reached the server that failed verification
+if grep " REQ .*host=wrong.test" responder.log >/dev/null; then
+	fail "a request was sent to a server with the wrong certificate name"
+fi
+expect_log responder.log "TLSFAIL"
+alive
+
+teststep "trickle (1 byte per 500 msec) hits the query deadline"
+start=`date +%s`
+expect_rcode www.ztrickle.test. A SERVFAIL
+end=`date +%s`
+echo "trickle SERVFAIL after $((end - start)) s"
+expect_log unbound.log "DNS-over-HTTPS query deadline passed for 127.0.0.1 port $TLS_PORT"
+# every attempt had a deadline of at most 2 x tcp-auth-query-timeout
+grep "https://doh.test/trickle" unbound.log | sed -e 's/.*deadline \([0-9]*\) msec.*/\1/' > deadlines
+echo "trickle deadlines: "`cat deadlines`
+test -s deadlines || fail "no trickle attempts"
+while read d; do
+	if test "$d" -gt 6000; then
+		fail "trickle deadline $d msec over 2 x tcp-auth-query-timeout"
+	fi
+done < deadlines
+alive
+
+teststep "TLS handshake stall hits https-upstream-connect-timeout"
+expect_rcode www.zstall.test. A SERVFAIL
+if test "$H2" = yes; then
+	# the h2 probe connection times out; it is not marked h1-only
+	expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $STALL_PORT (doh.test): connect and TLS handshake timed out"
+else
+	expect_log unbound.log "DNS-over-HTTPS connect and TLS handshake timed out for 127.0.0.1 port $STALL_PORT"
+fi
+wait_count "grep -c STALL.closed responder.log" 1 5 || fail "no stalled connection was closed"
+grep "STALL closed after=" responder.log | sed -e 's/.*after=//' > stalls
+echo "stalled connections closed after (msec): "`cat stalls`
+while read t; do
+	# connect timeout 500 msec; the responder polls every 200 msec. The
+	# upper bound leaves room for slow test hosts and stays below the
+	# query deadline (tcp-auth-query-timeout 3000)
+	if test "$t" -lt 400 -o "$t" -gt 2500; then
+		fail "stalled connection closed after $t msec, expected about 500"
+	fi
+done < stalls
+alive
+
+teststep "a stalled server and a good one: the good one answers in time"
+expect_rcode www.zstallgood.test. A NOERROR
+qtime=`grep "Query time:" outfile | sed -e 's/.*Query time: \([0-9]*\) msec.*/\1/'`
+echo "query time $qtime msec"
+# the iterator may pick the stalled server twice: after the first
+# timeout its RTO doubles from 376 (UNKNOWN_SERVER_NICENESS) to 752 msec,
+# still within RTT_BAND (400 msec) of the good server's 376. So at most
+# two connect timeouts plus a round trip; below the query deadline
+# (tcp-auth-query-timeout 3000), with room for slow test hosts.
+if test -z "$qtime" || test "$qtime" -gt 2900; then
+	fail "answer took $qtime msec, expected at most 2 connect deadlines plus a round trip"
+fi
+
+teststep "40 concurrent queries, socket budget 4: the wait list"
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "q{i}.zwait.test" 40 20 > flood.out
+cat flood.out
+grep "sent=40 noerror=40 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 40 queries answered NOERROR"
+max=`grep " REQ POST /wait " responder.log | sed -e 's/.* max=//' | sort -n | tail -1`
+echo "/wait: `reqcount /wait` requests, at most $max at the same time"
+if test "$max" != 4; then
+	fail "$max concurrent DoH connections, expected the budget of 4"
+fi
+# unbound itself never had more than 4 active
+amax=`grep "DNS-over-HTTPS POST" unbound.log | sed -e 's/.*(\([0-9]*\) active.*/\1/' | sort -n | tail -1`
+echo "at most $amax active in the unbound log"
+if test "$amax" -gt 4; then
+	fail "unbound had $amax active DoH queries, budget 4"
+fi
+
+teststep "flush_requestlist with active and waiting queries"
+r0=`req_slow`; p0=`peerclosed_slow`
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "f{i}.zslow.test" 10 0
+wait_count req_slow $((r0 + 4)) 10 || fail "the slow queries did not start"
+$CTRL dump_requestlist > reqlist 2>&1
+n=`grep -c "zslow.test" reqlist`
+echo "$n slow queries in the request list"
+if test "$n" -le 4; then
+	cat reqlist
+	fail "expected more queries than the budget of 4 in the request list"
+fi
+$CTRL flush_requestlist || fail "flush_requestlist failed"
+$CTRL dump_requestlist > reqlist 2>&1
+if grep "zslow.test" reqlist >/dev/null; then
+	cat reqlist
+	fail "slow queries still in the request list"
+fi
+wait_count peerclosed_slow $((p0 + 4)) 2 || fail "the held connections were not closed"
+check_closed_fast $p0
+alive
+expect_rcode after-flush.zok.test. A NOERROR
+
+teststep "reload with active and waiting queries"
+r0=`req_slow`; p0=`peerclosed_slow`
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "r{i}.zslow.test" 10 0
+wait_count req_slow $((r0 + 4)) 10 || fail "the slow queries did not start"
+$CTRL reload || fail "reload failed"
+wait_count peerclosed_slow $((p0 + 4)) 2 || fail "reload did not close the held connections"
+check_closed_fast $p0
+alive
+if test "`cat unbound.pid`" != "$UNBOUND_PID"; then
+	fail "the pid changed over the reload"
+fi
+expect_rcode after-reload.zok.test. A NOERROR
+
+teststep "forward-first: the fallback to the root hints does not use DoH"
+r0=`reqcount /400`
+expect_rcode www.ffcheck.zz. A NOERROR
+grep "192.0.2.53" outfile >/dev/null || fail "no answer from the root hints"
+n=`reqcount /400`
+echo "DoH requests to the failing \".\" upstream: $((n - r0))"
+if test $n -le $r0; then
+	fail "the \".\" forward was not tried over DoH first"
+fi
+expect_log responder.log "PLAIN www.ffcheck.zz."
+if grep "DNS-over-HTTPS POST .* port $PLAIN_PORT" unbound.log; then
+	fail "the root hints were queried with DNS-over-HTTPS"
+fi
+if grep "DNS-over-HTTPS POST https://doh.test/400 to 127.0.0.1 port $TLS_PORT" unbound.log >/dev/null; then
+	:
+else
+	fail "no DoH POST for the \".\" forward"
+fi
+
+teststep "forward-first: no plain DNS to the DoH forwarder after the fallback"
+# After the fallback to the root hints the iterator may select the
+# forward servers again (iter_dec_attempts in the qname minimisation
+# step), now with the root hints' plain transport; they must be gone from
+# the delegation point. Needs outbound-msg-retry: 1 and a cold infra
+# cache, where the pick between forwarder and stub is random: a second
+# unbound, and flush_infra before each query.
+cat > ff.conf <<EOF
+server:
+	verbosity: 3
+	interface: 127.0.0.1
+	port: $FF_PORT
+	use-syslog: no
+	directory: .
+	pidfile: "unbound_ff.pid"
+	chroot: ""
+	username: ""
+	do-ip6: no
+	do-not-query-localhost: no
+	module-config: "iterator"
+	tls-cert-bundle: "ca.pem"
+	num-threads: 1
+	discard-timeout: 0
+	outbound-msg-retry: 1
+remote-control:
+	control-enable: yes
+	control-interface: 127.0.0.1
+	control-port: $FF_CONTROL_PORT
+	control-use-cert: no
+stub-zone:
+	name: "."
+	stub-addr: "127.0.0.1@$PLAIN_PORT"
+forward-zone:
+	name: "."
+	forward-first: yes
+	forward-https-upstream: yes
+	forward-https-path: "/400"
+	forward-addr: "127.0.0.1@$TLS_PORT#doh.test"
+# below ".", for the parent-side NS fallback test
+forward-zone:
+	name: "sub.zz."
+	forward-first: yes
+	forward-https-upstream: yes
+	forward-https-path: "/sub400"
+	forward-addr: "127.0.0.1@$TLS_PORT#doh.test"
+EOF
+$PRE/unbound -d -c ff.conf >unbound_ff.log 2>&1 &
+wait_unbound_up unbound_ff.log
+r0=`reqcount /400`
+for r in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	$PRE/unbound-control -c ff.conf flush_infra all >/dev/null 2>&1 || \
+		fail "flush_infra on the forward-first instance failed"
+	echo "> query www$r.ffretry.zz. A on the forward-first instance"
+	dig @127.0.0.1 -p $FF_PORT +tries=1 +time=30 www$r.ffretry.zz. A \
+		>outfile 2>&1
+	grep "status: NOERROR," outfile >/dev/null || \
+		fail "www$r.ffretry.zz. A did not give NOERROR"
+done
+n=`reqcount /400`
+echo "DoH requests to the failing \".\" upstream: $((n - r0))"
+if test $n -le $r0; then
+	fail "the \".\" forward was not tried over DoH first"
+fi
+if grep "DOHPORTUDP" responder.log; then
+	fail "plain DNS was sent to the DNS-over-HTTPS forwarder"
+fi
+
+teststep "forward-first below the root: plain DNS to the parent-side NS"
+# it sends DNS packets off this host, to 192.0.2.1 (TEST-NET-1), so it
+# runs only when asked for, with DOH_TEST_OFFHOST=yes. It needs a network
+# where nothing answers DNS at 192.0.2.1; some networks (VPNs) intercept
+# DNS to any address
+if test "$DOH_TEST_OFFHOST" != yes; then
+	echo "SKIP: it sends DNS to 192.0.2.1; set DOH_TEST_OFFHOST=yes to run it"
+	PSIDE_SKIP=yes
+elif dig @192.0.2.1 +tries=1 +time=1 sub-probe.zz. A 2>&1 | grep "status:" >/dev/null; then
+	echo "SKIP: something answers DNS at 192.0.2.1 on this network"
+	PSIDE_SKIP=yes
+else
+	PSIDE_SKIP=no
+fi
+if test "$PSIDE_SKIP" = no; then
+# sub.zz. fails over DoH (400). The first query asks the parent (the
+# stub ".") and gets a referral to ns.sub.zz. (192.0.2.1), stored as
+# parent-side NS. The next queries add those from the cache to the
+# delegation point, without asking the parent again; without the https
+# settings, so they are sent with plain DNS, not refused for lack of an
+# authentication name. The forward server is never sent plain DNS.
+# Nothing answers at 192.0.2.1 (TEST-NET-1); the queries are not answered
+# within the short dig timeout, and must not fail at once.
+psent () {
+	grep -c "sending to target: <sub.zz.> 192.0.2.1#53" unbound_ff.log
+}
+# queries for names under sub.zz. at the parent, except the parent-side
+# address lookups for ns.sub.zz.
+parentq () {
+	grep "PLAIN .*sub\.zz\.$" responder.log | grep -v "PLAIN ns\.sub\.zz\.$" | wc -l
+}
+for r in 1 2 3; do
+	s0=`psent`
+	echo "> query www$r.sub.zz. A on the forward-first instance"
+	dig @127.0.0.1 -p $FF_PORT +tries=1 +time=1 www$r.sub.zz. A \
+		>outfile 2>&1
+	cat outfile
+	if grep "status: SERVFAIL," outfile >/dev/null; then
+		fail "www$r.sub.zz. A gave SERVFAIL, the fallback did not reach the parent-side NS"
+	fi
+	wait_count psent $((s0 + 1)) 5 || \
+		fail "www$r.sub.zz. A was not sent to the parent-side NS"
+	if test $r -eq 1; then
+		p1=`parentq`
+	fi
+done
+if test `parentq` -ne $p1; then
+	grep "PLAIN .*sub\.zz\.$" responder.log
+	fail "queries 2 and 3 asked the parent, not the parent-side NS from the cache"
+fi
+n=`reqcount /sub400`
+echo "DoH requests to the failing sub.zz. upstream: $n"
+if test $n -lt 3; then
+	fail "sub.zz. was not tried over DoH first for every query"
+fi
+expect_log responder.log "PLAIN www1.sub.zz."
+if grep "upstream has no authentication name, not sent" unbound_ff.log; then
+	fail "the parent-side NS were refused, the https settings were kept"
+fi
+if grep "DOHPORTUDP" responder.log; then
+	fail "plain DNS was sent to the DNS-over-HTTPS forwarder"
+fi
+fi
+$PRE/unbound-control -c ff.conf stop || \
+	fail "stop of the forward-first instance failed"
+i=0
+while kill -0 `cat unbound_ff.pid` 2>/dev/null && test $i -lt 50; do
+	sleep 0.1
+	i=$((i+1))
+done
+if grep "AddressSanitizer\|runtime error:\|assertion failure" unbound_ff.log; then
+	fail "sanitizer report or assertion in the forward-first unbound log"
+fi
+alive
+
+if test "$H2" = yes; then
+# number of HTTP/2 connections opened to a port
+h2conns () {
+	grep -c "DNS-over-HTTPS h2 127.0.0.1 port $1 (doh.test): new connection" unbound.log
+}
+teststep "HTTP/2: 20 queries on one connection, the server allows 2 streams"
+c0=`h2conns $H2_PORT`
+p0=`grep -c "h2 POST https://doh.test/dns-query stream" unbound.log`
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "h{i}.zh2.test" 20 20 > flood.out
+cat flood.out
+grep "sent=20 noerror=20 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 20 HTTP/2 queries answered NOERROR"
+c1=`h2conns $H2_PORT`
+p1=`grep -c "h2 POST https://doh.test/dns-query stream" unbound.log`
+echo "HTTP/2 connections opened: $((c1 - c0)), streams: $((p1 - p0))"
+if test $((c1 - c0)) -ne 1; then
+	fail "expected one HTTP/2 connection for the 20 queries"
+fi
+if test $((p1 - p0)) -lt 20; then
+	fail "expected at least 20 HTTP/2 streams"
+fi
+expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $H2_PORT (doh.test): connected, TLSv1.3, ALPN h2"
+# streams beyond the 2 the server allows, sent before its SETTINGS
+# arrived, are refused and sent again once; nghttp2 holds the others
+echo "refused and sent again: `grep -c "port $H2_PORT (doh.test): stream refused" unbound.log`"
+expect_rcode www.zh2.test. A NOERROR
+grep "192.0.2.7" outfile >/dev/null || fail "HTTP/2 answer not OK"
+
+teststep "HTTP/2: a path the server does not have fails only its stream"
+expect_rcode www.zh2nope.test. A SERVFAIL
+expect_log unbound.log "port $H2_PORT (doh.test): stream"
+expect_log unbound.log ": http status 404"
+expect_rcode again.zh2.test. A NOERROR
+if test `h2conns $H2_PORT` -ne $c1; then
+	fail "the 404 closed the HTTP/2 connection"
+fi
+
+teststep "HTTP/2: an idle connection closes after https-upstream-idle-timeout"
+idle () {
+	grep -c "DNS-over-HTTPS h2 127.0.0.1 port $H2_PORT (doh.test): idle timeout, close" unbound.log
+}
+i0=`idle`
+wait_count idle $((i0 + 1)) 5 || fail "the idle HTTP/2 connection was not closed"
+expect_rcode after-idle.zh2.test. A NOERROR
+if test `h2conns $H2_PORT` -ne $((c1 + 1)); then
+	fail "no new HTTP/2 connection after the idle close"
+fi
+
+teststep "HTTP/2: a server that sends nothing is decommissioned"
+expect_rcode www.zsilent.test. A SERVFAIL
+expect_log responder.log "SILENT accepted alpn=h2"
+# it sends not even its SETTINGS: closed at the connect timeout
+expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $SILENT_PORT (doh.test): no SETTINGS from the server after the TLS handshake, timed out"
+wait_count "grep -c SILENT.closed responder.log" 1 5 || fail "the silent connection was not closed"
+alive
+fi
+
+teststep "unbound-control forward_add and stub_add have no https option (+h)"
+$CTRL forward_add +h zadd.test. "127.0.0.1@$TLS_PORT#doh.test" > ctrl.out 2>&1
+rc=$?
+cat ctrl.out
+if test $rc -eq 0; then
+	fail "forward_add +h succeeded"
+fi
+expect_log ctrl.out "error: unknown option h"
+$CTRL stub_add +h zadd.test. "127.0.0.1@$TLS_PORT#doh.test" > ctrl.out 2>&1
+rc=$?
+cat ctrl.out
+if test $rc -eq 0; then
+	fail "stub_add +h succeeded"
+fi
+expect_log ctrl.out "error: unknown option h"
+$CTRL list_forwards > ctrl.out 2>&1
+if grep "zadd.test" ctrl.out; then
+	fail "zadd.test was added"
+fi
+alive
+
+teststep "stop with active and waiting queries"
+# HTTP/2 connections that are still open and idle hold DoH slots; the
+# waiting HTTP/1.1 queries take them over, they do not wait for the
+# idle timeout
+r0=`req_slow`; p0=`peerclosed_slow`
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "s{i}.zslow.test" 10 0
+wait_count req_slow $((r0 + 4)) 10 || fail "the slow queries did not start"
+$CTRL stop || fail "stop failed"
+i=0
+while test ! -f unbound.exit -a $i -lt 100; do
+	sleep 0.1
+	i=$((i+1))
+done
+test -f unbound.exit || fail "unbound did not exit after stop"
+echo "unbound exit status: `cat unbound.exit`"
+if test "`cat unbound.exit`" != 0; then
+	fail "unbound exit status `cat unbound.exit` after stop"
+fi
+wait_count peerclosed_slow $((p0 + 4)) 2 || fail "stop did not close the held connections"
+check_closed_fast $p0
+if grep "AddressSanitizer\|runtime error:\|assertion failure" unbound.log; then
+	fail "sanitizer report or assertion in the unbound log"
+fi
+
+echo "OK"
+exit 0

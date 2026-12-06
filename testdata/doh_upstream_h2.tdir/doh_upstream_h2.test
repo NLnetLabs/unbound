@@ -1,0 +1,496 @@
+# #-- doh_upstream_h2.test --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+
+PRE="../.."
+. ../common.sh
+
+CTRL="$PRE/unbound-control -c ub.conf"
+
+fail () {
+	echo "FAILED: $1"
+	echo "> outfile"
+	cat outfile 2>/dev/null
+	echo "> server.log"
+	cat server.log
+	echo "> server.out"
+	cat server.out
+	echo "> unbound.log (tail)"
+	tail -300 unbound.log
+	exit 1
+}
+
+# query <name> <type> [dig options]: the answer goes into outfile
+query () {
+	local name=$1 type=$2
+	shift 2
+	dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=30 "$@" $name $type \
+		>outfile 2>&1
+	cat outfile
+}
+
+# expect_rcode <name> <type> <rcode> [dig options]
+expect_rcode () {
+	local name=$1 type=$2 rcode=$3
+	shift 3
+	echo "> query $name $type, expect $rcode"
+	query $name $type "$@"
+	if ! grep "status: $rcode," outfile >/dev/null; then
+		fail "$name $type did not give $rcode"
+	fi
+}
+
+# expect_log <file> <fixed string>
+expect_log () {
+	if ! grep -F -- "$2" $1 >/dev/null; then
+		fail "$1 does not have: $2"
+	fi
+	echo "$1 has: $2"
+}
+
+alive () {
+	if ! kill -0 $UNBOUND_PID 2>/dev/null; then
+		fail "unbound (pid $UNBOUND_PID) is not running"
+	fi
+}
+
+# wait_count <command> <min> <seconds>: wait until the command prints a
+# number >= min
+wait_count () {
+	local i=0 n
+	while test $i -lt $(($3 * 10)); do
+		n=`$1`
+		if test "$n" -ge "$2"; then
+			return 0
+		fi
+		sleep 0.1
+		i=$((i+1))
+	done
+	return 1
+}
+
+# number of h2 connections the server accepted on a port
+conns () {
+	grep -c " CONN port=$1 " server.log
+}
+# the server connection that got the request for a name: "conn=N sid=M"
+req_of () {
+	grep " REQ port=$1 .* qname=$2\$" server.log | \
+		sed -e 's/.* \(conn=[0-9]*\) \(sid=[0-9]*\) .*/\1 \2/'
+}
+# unbound log lines of the HTTP/2 connections to a port
+h2log () {
+	grep "DNS-over-HTTPS h2 127.0.0.1 port $1 (doh.test): $2" unbound.log
+}
+
+teststep "multiplexing: 20 concurrent queries on one connection"
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "d200x{i}.zmux.test" 20 20 \
+	> flood.out
+cat flood.out
+grep "sent=20 noerror=20 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 20 queries answered NOERROR"
+n=`conns $MUX_PORT`
+echo "connections to the server: $n"
+test "$n" -eq 1 || fail "expected one HTTP/2 connection, got $n"
+expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $MUX_PORT (doh.test): connected, TLSv1.3, ALPN h2"
+expect_log server.log "TLS port=$MUX_PORT role=mux alpn=h2"
+# the streams were open at the same time on the server
+max=`grep " REQ port=$MUX_PORT conn=1 " server.log | sed -e 's/.* open=\([0-9]*\) .*/\1/' | sort -n | tail -1`
+echo "at most $max requests open at the same time"
+if test "$max" -lt 2; then
+	fail "the requests were not multiplexed"
+fi
+# each query is a stream with its own id
+ns=`grep " REQ port=$MUX_PORT conn=1 " server.log | sed -e 's/.* sid=\([0-9]*\) .*/\1/' | sort -u | wc -l`
+echo "distinct stream ids: $ns"
+test $ns -ge 20 || fail "expected 20 streams, got $ns"
+# the requests: RFC 8484 POST, DNS ID 0, the headers, content-length
+# equal to the body (dnsdist issue 1469)
+if grep " REQ port=$MUX_PORT " server.log | grep -v " POST /ok scheme=https authority=doh.test:$MUX_PORT ctype=application/dns-message accept=application/dns-message cl=[0-9]* bodylen=[0-9]* id=0 " ; then
+	fail "a request has the wrong headers"
+fi
+grep " REQ port=$MUX_PORT " server.log | sed -e 's/.* cl=\([0-9]*\) bodylen=\([0-9]*\) .*/\1 \2/' | while read cl bl; do
+	if test "$cl" != "$bl"; then
+		echo "content-length $cl but body $bl"
+		exit 1
+	fi
+done || fail "content-length does not match the body"
+# the deadline of a first attempt is tcp-auth-query-timeout (1500); the
+# log shows what is left of it when the stream is submitted; more than
+# 1000 is a first attempt, also on a slow test host
+dl=`grep "h2 POST https://doh.test/ok stream .* port $MUX_PORT " unbound.log | sed -e 's/.*deadline \([0-9]*\) msec.*/\1/' | sort -n | tail -1`
+echo "deadline left at submit: $dl msec"
+if test -z "$dl" || test "$dl" -gt 1500 -o "$dl" -lt 1000; then
+	fail "deadline $dl msec, expected tcp-auth-query-timeout 1500"
+fi
+
+teststep "per-stream errors fail only their stream"
+for m in s500 s301 html big mismatch rst refuse; do
+	expect_rcode www.z$m.test. A SERVFAIL
+	alive
+done
+h2log $MUX_PORT "stream [0-9]*: http status 500" >/dev/null || fail "no http status 500"
+h2log $MUX_PORT "stream [0-9]*: http status 301" >/dev/null || fail "no http status 301"
+expect_log unbound.log "response Content-Type is not application/dns-message from ip4 127.0.0.1 port $MUX_PORT "
+# more than 65535 bytes: the stream is cancelled at the overflow
+h2log $MUX_PORT "stream [0-9]*: response larger than 65535 bytes, cancel it" >/dev/null || fail "the big response was not cancelled"
+# (70000 bytes are sent in full before the RST_STREAM(CANCEL) arrives;
+# the unit test has a 1 MB body that is cut off)
+h2log $MUX_PORT "stream [0-9]* reset, error 8\$" >/dev/null || fail "the big response was not reset with CANCEL"
+expect_log unbound.log "response question does not match the query, from ip4 127.0.0.1 port $MUX_PORT "
+h2log $MUX_PORT "stream [0-9]* reset, error 2\$" >/dev/null || fail "no reset with INTERNAL_ERROR"
+# REFUSED_STREAM: sent again once, then it fails
+h2log $MUX_PORT "stream refused, query is sent again" >/dev/null || fail "no requeue after REFUSED_STREAM"
+h2log $MUX_PORT "stream [0-9]* reset, error 7\$" >/dev/null || fail "no failure after the second REFUSED_STREAM"
+n=`conns $MUX_PORT`
+test "$n" -eq 1 || fail "the errors opened new connections ($n)"
+if grep " CLOSED port=$MUX_PORT " server.log; then
+	fail "a per-stream error closed the connection"
+fi
+expect_rcode www.zmux.test. A NOERROR
+grep "192.0.2.1" outfile >/dev/null || fail "no answer after the errors"
+
+teststep "Age header subtraction"
+expect_rcode www.zage.test. A NOERROR
+ttl=`grep "^www.zage.test." outfile | awk '{print $2}'`
+echo "TTL with Age: 100 is $ttl"
+if test -z "$ttl" || test "$ttl" -gt 200 || test "$ttl" -lt 190; then
+	fail "TTL $ttl, expected 300 - Age 100 = 200"
+fi
+
+teststep "a stalled stream is cancelled; the others flow, the connection stays"
+# the first request for st1.zstall.test gets no answer at all; answers
+# to other queries come in during its 1500 msec deadline
+( query st1.zstall.test. A; cp outfile stall.out ) > stall.log 2>&1 &
+STALLQ=$!
+wait_count "grep -c qname=st1.zstall.test. server.log" 1 5 || fail "the stalled query was not sent"
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "d{d}x{i}.zmux.test" 14 20 \
+	100 100 > flood.out
+cat flood.out
+grep "sent=14 noerror=14 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 14 queries answered NOERROR"
+wait $STALLQ
+cat stall.log
+grep "status: NOERROR," stall.out >/dev/null || fail "st1.zstall.test did not give NOERROR"
+req_of $MUX_PORT st1.zstall.test. > stallreq
+echo "requests for st1.zstall.test.: "`cat stallreq`
+first=`head -1 stallreq`
+sid=`echo $first | sed -e 's/.*sid=//'`
+expect_log server.log "STALL port=$MUX_PORT $first qname=st1.zstall.test."
+# cancelled with RST_STREAM(CANCEL), on a connection that is alive
+expect_log server.log "RST port=$MUX_PORT conn=1 sid=$sid error=8"
+expect_log unbound.log "port $MUX_PORT (doh.test): deadline, cancel stream $sid (sent, connection alive)"
+# sent again on the same connection
+if test `wc -l < stallreq` -lt 2 || grep -v "^conn=1 " stallreq; then
+	fail "the stalled query was not sent again on the same connection"
+fi
+n=`conns $MUX_PORT`
+test "$n" -eq 1 || fail "the stalled stream closed the connection ($n)"
+if h2log $MUX_PORT "" | grep "silent\|connection failed"; then
+	fail "the connection was taken as silent"
+fi
+
+teststep "MAX_CONCURRENT_STREAMS 1: the streams are queued"
+# the first query brings the server's SETTINGS; then a burst
+expect_rcode w0.zmcs.test. A NOERROR
+expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $MCS_PORT (doh.test): peer SETTINGS, MAX_CONCURRENT_STREAMS 1"
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "d30x{i}.zmcs.test" 8 20 \
+	> flood.out
+cat flood.out
+grep "sent=8 noerror=8 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 8 queries answered NOERROR"
+if grep "VIOLATION port=$MCS_PORT" server.log; then
+	fail "more streams than MAX_CONCURRENT_STREAMS"
+fi
+n=`grep -c " REQ port=$MCS_PORT conn=1 " server.log`
+echo "requests on the one connection: $n"
+test $n -eq 9 || fail "expected 9 requests on one connection, got $n"
+test `conns $MCS_PORT` -eq 1 || fail "more than one connection"
+
+teststep "GOAWAY in a burst: draining, the rest on a new connection"
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "d200x{i}.zgoaway.test" 8 20 \
+	> flood.out
+cat flood.out
+grep "sent=8 noerror=8 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 8 queries answered NOERROR"
+grep "GOAWAY port=$GOAWAY_PORT conn=1 " server.log || fail "the server sent no GOAWAY"
+last=`grep "GOAWAY port=$GOAWAY_PORT conn=1 " server.log | sed -e 's/.*last_stream_id=//'`
+h2log $GOAWAY_PORT "GOAWAY received, last_stream_id $last, error 0" || fail "unbound did not log the GOAWAY"
+h2log $GOAWAY_PORT "drain after GOAWAY" || fail "the connection did not drain"
+h2log $GOAWAY_PORT "drained, close" || fail "the drained connection was not closed"
+h2log $GOAWAY_PORT "stream refused, query is sent again" || fail "no stream was sent again"
+n=`conns $GOAWAY_PORT`
+echo "connections: $n"
+test $n -ge 2 || fail "no new connection after the GOAWAY"
+# every stream above last_stream_id went again, on a later connection
+grep "IGNORED port=$GOAWAY_PORT conn=1 " server.log | sed -e 's/.*qname=//' > ignored
+test -s ignored || fail "no stream above last_stream_id"
+while read q; do
+	if ! grep " REQ port=$GOAWAY_PORT conn=[2-9] .* qname=$q\$" server.log >/dev/null; then
+		fail "$q above last_stream_id was not sent again"
+	fi
+done < ignored
+echo "sent again on a new connection: "`cat ignored`
+
+teststep "a server that goes silent: the connection is decommissioned"
+expect_rcode w0.zsil.test. A NOERROR
+expect_rcode sg.zsilgo.test. A NOERROR
+expect_log server.log "SILENT port=$SILENT_PORT conn=1 "
+# the stream deadline (1500) cancels the stream and sends a PING; no
+# answer to it in max(https-upstream-connect-timeout, 1000) msec closes
+# the connection
+h2log $SILENT_PORT "deadline, cancel stream [0-9]* (sent, nothing received since)" || fail "the silent stream was not cancelled"
+h2log $SILENT_PORT "nothing received since the request, PING, wait 1000 msec" || fail "no PING to the silent connection"
+expect_log unbound.log "DNS-over-HTTPS h2 connection silent since the request, close it, to ip4 127.0.0.1 port $SILENT_PORT "
+wait_count "grep -c CLOSED.port=$SILENT_PORT.conn=1.*silent=1 server.log" 1 5 || fail "the silent connection was not closed"
+# closed at about deadline + PING wait, 2500 msec after it went silent;
+# not by the idle timeout (5000), the upper bound stays below it
+ts=`grep "SILENT port=$SILENT_PORT conn=1 " server.log | sed -e 's/^t=\([0-9]*\) .*/\1/'`
+tc=`grep "CLOSED port=$SILENT_PORT conn=1 .*silent=1" server.log | sed -e 's/^t=\([0-9]*\) .*/\1/'`
+echo "silent at $ts, closed at $tc: after $((tc - ts)) msec"
+if test $((tc - ts)) -lt 2000 -o $((tc - ts)) -gt 4900; then
+	fail "the silent connection was closed after $((tc - ts)) msec, expected about 2500"
+fi
+req_of $SILENT_PORT sg.zsilgo.test. > silreq
+echo "requests for sg.zsilgo.test.: "`cat silreq`
+grep -v "^conn=1 " silreq >/dev/null || fail "not sent again on a new connection"
+expect_rcode w1.zsil.test. A NOERROR
+n=`grep -c " REQ port=$SILENT_PORT conn=1 .*qname=w1.zsil.test" server.log`
+test $n -eq 0 || fail "a query went to the silent connection"
+
+teststep "connection reset with streams open: they go again"
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "d800x{i}.zrs.test" 5 20 \
+	> flood.out &
+FLOODP=$!
+wait_count "grep -c REQ.port=$RESET_PORT.conn=1 server.log" 5 5 || fail "the slow queries did not start"
+expect_rcode rg.zrsgo.test. A NOERROR
+wait $FLOODP
+cat flood.out
+grep "sent=5 noerror=5 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 5 queries answered NOERROR after the reset"
+expect_log server.log "RESET port=$RESET_PORT conn=1 "
+if h2log $RESET_PORT "closed by peer with streams open" || h2log $RESET_PORT "connection failed"; then
+	:
+else
+	fail "unbound did not log the connection failure"
+fi
+for i in 0 1 2 3 4; do
+	req_of $RESET_PORT d800x$i.zrs.test. | grep -v "^conn=1 " >/dev/null || fail "d800x$i.zrs.test. was not sent again"
+done
+alive
+
+teststep "ALPN http/1.1: HTTP/1.1 for that server, and remembered"
+for i in 1 2 3; do
+	expect_rcode w$i.zh1.test. A NOERROR
+done
+expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $H1_PORT (doh.test): ALPN 'http/1.1', no h2: use HTTP/1.1 for 600 seconds"
+expect_log unbound.log "DNS-over-HTTPS POST https://doh.test/ok to 127.0.0.1 port $H1_PORT"
+tls=`grep -c "TLS port=$H1_PORT " server.log`
+req=`grep -c "H1REQ port=$H1_PORT " server.log`
+echo "TLS handshakes $tls, HTTP/1.1 requests $req"
+# one h2 probe; then one handshake per HTTP/1.1 request
+test $tls -eq $((req + 1)) || fail "expected $((req + 1)) handshakes"
+test $req -eq 3 || fail "expected 3 HTTP/1.1 requests"
+test `h2log $H1_PORT "new connection" | wc -l` -eq 1 || fail "h2 was offered again"
+if grep "h2 POST https://doh.test/ok stream .* port $H1_PORT " unbound.log; then
+	fail "an HTTP/2 request went to the http/1.1 server"
+fi
+
+teststep "idle connections close after https-upstream-idle-timeout"
+wait_count "grep -c GOAWAYFROMCLIENT.port=$MCS_PORT.conn=1.error=0 server.log" 1 8 || fail "the idle connection was not closed"
+wait_count "grep -c CLOSED.port=$MCS_PORT.conn=1 server.log" 1 3 || fail "the idle connection was not closed"
+h2log $MCS_PORT "idle timeout, close" || fail "no idle timeout in the log"
+t=`grep "CLOSED port=$MCS_PORT conn=1 " server.log | sed -e 's/.*idle_ms=//'`
+echo "closed after $t msec without traffic"
+if test $t -lt 4500 -o $t -gt 9000; then
+	fail "idle close after $t msec, expected about 5000"
+fi
+# every closed multiplexing connection was closed for being idle
+if grep "CLOSED port=$MUX_PORT " server.log | grep -v "goaway_from_client=1"; then
+	fail "a multiplexing connection was closed for another reason"
+fi
+
+teststep "GOAWAY while requests wait for a stream: they move at once"
+# the first query brings the server's SETTINGS (MAX_CONCURRENT_STREAMS 1);
+# then the server holds one stream, and 8 requests queue behind it; at
+# 0.6 s the server sends GOAWAY (last_stream_id = the held stream) and
+# answers the held stream at 1.0 s
+expect_rcode w0.zhg.test. A NOERROR
+expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $HOLDGO_PORT (doh.test): peer SETTINGS, MAX_CONCURRENT_STREAMS 1"
+query hg.zhggo.test. A > hgdig.out &
+DIGP=$!
+wait_count "grep -c HOLDGO.port=$HOLDGO_PORT.conn=1 server.log" 1 5 || fail "the held query did not start"
+$PYTHON doh_upstream_flood.py $UNBOUND_PORT "q{i}.zhg.test" 8 20 \
+	> flood.out
+wait $DIGP
+cat flood.out hgdig.out
+grep "sent=8 noerror=8 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 8 queued queries answered NOERROR"
+grep "status: NOERROR," hgdig.out >/dev/null || fail "the held query did not give NOERROR"
+grep "GOAWAYHELD port=$HOLDGO_PORT conn=1 " server.log || fail "the server sent no GOAWAY"
+h2log $HOLDGO_PORT "drain after GOAWAY" || fail "the connection did not drain"
+h2log $HOLDGO_PORT "[0-9]* queued requests not sent, they go to another connection" || fail "the queued requests were not moved"
+# moved before the held stream ended, and never sent on connection 1
+tans=`grep "HOLDGOANSWER port=$HOLDGO_PORT conn=1 " server.log | sed -e 's/^t=\([0-9]*\) .*/\1/'`
+test -n "$tans" || fail "the held stream was not answered"
+for i in 0 1 2 3 4 5 6 7; do
+	if grep " REQ port=$HOLDGO_PORT conn=1 .* qname=q$i.zhg.test.\$" server.log; then
+		fail "q$i.zhg.test. was sent on the draining connection"
+	fi
+	t=`grep " REQ port=$HOLDGO_PORT conn=[2-9] .* qname=q$i.zhg.test.\$" server.log | head -1 | sed -e 's/^t=\([0-9]*\) .*/\1/'`
+	test -n "$t" || fail "q$i.zhg.test. was not sent on a new connection"
+	test "$t" -lt "$tans" || fail "q$i.zhg.test. moved only after the held stream ended ($t >= $tans)"
+done
+# a move does not use up the one requeue: a refusal at the new
+# connection (requests sent before its SETTINGS) is sent again, not
+# failed
+if h2log $HOLDGO_PORT "stream [0-9]* reset, error 7\$"; then
+	fail "a moved query failed with REFUSED_STREAM"
+fi
+alive
+
+teststep "a server that sends no SETTINGS after the handshake"
+expect_rcode ns.zns.test. A SERVFAIL
+expect_log server.log "NOSETTINGS port=$NOSET_PORT accepted alpn=h2"
+h2log $NOSET_PORT "no SETTINGS from the server after the TLS handshake, timed out" || fail "no connect timeout for the missing SETTINGS"
+wait_count "grep -c NOSETTINGS.port=$NOSET_PORT.closed server.log" 1 5 || fail "the connection was not closed"
+t=`grep "NOSETTINGS port=$NOSET_PORT closed" server.log | head -1 | sed -e 's/.*after=//'`
+echo "closed $t msec after the handshake (https-upstream-connect-timeout 1000)"
+# the connect timeout counts from the TCP connect; the query deadline
+# (1500) and a later silent-connection check would come later
+if test "$t" -gt 1450; then
+	fail "closed after $t msec, expected within the connect timeout"
+fi
+if h2log $NOSET_PORT "" | grep "sent, connection alive" || grep "silent since the request, close it, to ip4 127.0.0.1 port $NOSET_PORT " unbound.log; then
+	fail "the connection without SETTINGS was taken as alive"
+fi
+alive
+
+teststep "a server that floods frames does not stall the worker"
+# the flood is WINDOW_UPDATE frames, which need no reply and that nghttp2
+# does not limit; the reads stop after a few records, and the worker
+# answers its other queries in between
+$PYTHON doh_upstream_h2_wuflood.py server.pem server.key $FLOOD_PORT 4 \
+	> wuflood.log 2>&1 &
+FLOOD_PID=$!
+echo "FLOOD_PID=$FLOOD_PID" >> .tpkg.var.test
+wait_count "grep -c LISTEN wuflood.log" 1 10 || fail "the flood server did not start"
+dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=10 trigger.zwuflood.test. A \
+	> /dev/null 2>&1 &
+wait_count "grep -c FLOODSTART wuflood.log" 1 5 || fail "the flood did not start"
+sleep 0.3
+ok=0
+i=0
+while test $i -lt 10; do
+	r=`dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=1 +short probe.zlocal.test. A`
+	echo "probe $i: '$r'"
+	if test "$r" = "192.0.2.99"; then
+		ok=$((ok+1))
+	fi
+	i=$((i+1))
+	sleep 0.1
+done
+cat wuflood.log
+echo "local-data probes answered during the flood: $ok of 10"
+test $ok -eq 10 || fail "the worker did not answer during the frame flood"
+if grep FLOODEND wuflood.log >/dev/null; then
+	fail "the flood ended before the probes did, the step tells nothing"
+fi
+alive
+wait_count "grep -c EXIT wuflood.log" 1 10 || fail "the flood server did not exit"
+cat wuflood.log
+grep "CONN alpn=h2" wuflood.log >/dev/null || fail "the flood server did not negotiate h2"
+expect_rcode probe.zlocal.test. A NOERROR
+alive
+
+teststep "a slow answer on a quiet connection: the stream is cancelled, a PING keeps the connection"
+# a low learned RTO, as on a reused connection to a near server: the
+# deadline of a query is then shorter than the 600 msec the answer takes.
+# The min RTT applies to infra entries updated from now on; zslow.test.
+# has its own entry
+$CTRL set_option infra-cache-min-rtt: 200 || fail "set_option failed"
+for i in 1 2 3 4 5 6 7 8; do
+	expect_rcode w$i.zslow.test. A NOERROR
+done
+c0=`conns $MUX_PORT`
+cl0=`grep -c "CLOSED port=$MUX_PORT " server.log`
+p0=`grep -c "PING port=$MUX_PORT " server.log`
+expect_rcode d600xs1.zslow.test. A NOERROR
+req_of $MUX_PORT d600xs1.zslow.test. > slowreq
+echo "requests for d600xs1.zslow.test.: "`cat slowreq`
+first=`head -1 slowreq`
+sid=`echo $first | sed -e 's/.*sid=//'`
+dl=`grep "h2 POST https://doh.test/ok stream $sid to 127.0.0.1 port $MUX_PORT " unbound.log | tail -1 | sed -e 's/.*deadline \([0-9]*\) msec.*/\1/'`
+echo "deadline of the first attempt: $dl msec"
+if test -z "$dl" || test "$dl" -ge 600; then
+	fail "the deadline ($dl msec) is not shorter than the answer, the step tells nothing"
+fi
+# cancelled at its deadline, nothing had come back since: a PING, the
+# server got it, the connection stays
+expect_log server.log "RST port=$MUX_PORT $first error=8"
+h2log $MUX_PORT "deadline, cancel stream $sid (sent, nothing received since)" || fail "the slow stream was not cancelled"
+h2log $MUX_PORT "nothing received since the request, PING, wait 1000 msec" || fail "no PING"
+p1=`grep -c "PING port=$MUX_PORT " server.log`
+test $p1 -gt $p0 || fail "the server got no PING"
+# sent again on the same connection, until a deadline is long enough
+if test `wc -l < slowreq` -lt 2 || test `sort -u -k1,1 slowreq | wc -l` -ne 1 || test "`sort -u -k1,1 slowreq | sed -e 's/ .*//'`" != "`echo $first | sed -e 's/ .*//'`"; then
+	fail "the slow query was not sent again on the same connection"
+fi
+test `conns $MUX_PORT` -eq $c0 || fail "a new connection was opened"
+test `grep -c "CLOSED port=$MUX_PORT " server.log` -eq $cl0 || fail "the connection was closed"
+if grep "silent since the request, close it, to ip4 127.0.0.1 port $MUX_PORT " unbound.log; then
+	fail "the slow connection was taken as silent"
+fi
+# and it is still used
+expect_rcode w9.zslow.test. A NOERROR
+test `conns $MUX_PORT` -eq $c0 || fail "a new connection was opened"
+$CTRL set_option infra-cache-min-rtt: 400 || fail "set_option failed"
+alive
+
+# hold <prefix>: start 6 queries whose response never ends, wait until
+# the server has them; afterwards the line count of CLOSED lines for the
+# multiplexing port is in c0
+hold () {
+	c0=`grep -c "CLOSED port=$MUX_PORT " server.log`
+	h0=`grep -c "HOLD port=$MUX_PORT " server.log`
+	$PYTHON doh_upstream_flood.py $UNBOUND_PORT "$1{i}.zhold.test" 6 5 \
+		> /dev/null &
+	wait_count "grep -c HOLD.port=$MUX_PORT server.log" $((h0 + 6)) 5 || fail "the held queries did not start"
+}
+# check_closed_open: the multiplexing connection was closed with streams
+# open, within 2 s
+check_closed_open () {
+	wait_count "grep -c CLOSED.port=$MUX_PORT server.log" $((c0 + 1)) 2 || fail "the connection was not closed"
+	grep "CLOSED port=$MUX_PORT " server.log | tail -n +$((c0 + 1)) | tee closedl
+	grep -v " open=0 " closedl >/dev/null || fail "no streams were open at the close"
+}
+
+teststep "reload with streams in flight"
+hold r
+$CTRL reload || fail "reload failed"
+check_closed_open
+alive
+if test "`cat unbound.pid`" != "$UNBOUND_PID"; then
+	fail "the pid changed over the reload"
+fi
+c1=`conns $MUX_PORT`
+expect_rcode after-reload.zmux.test. A NOERROR
+test `conns $MUX_PORT` -eq $((c1 + 1)) || fail "no new connection after the reload"
+
+teststep "stop with streams in flight"
+hold s
+$CTRL stop || fail "stop failed"
+i=0
+while test ! -f unbound.exit -a $i -lt 100; do
+	sleep 0.1
+	i=$((i+1))
+done
+test -f unbound.exit || fail "unbound did not exit after stop"
+echo "unbound exit status: `cat unbound.exit`"
+test "`cat unbound.exit`" = 0 || fail "unbound exit status `cat unbound.exit` after stop"
+check_closed_open
+if grep "AddressSanitizer\|runtime error:\|assertion failure\|LeakSanitizer" unbound.log; then
+	fail "sanitizer report or assertion in the unbound log"
+fi
+if grep "PROTOERR\|Traceback" server.log server.out; then
+	fail "protocol error at the test server"
+fi
+
+echo "OK"
+exit 0

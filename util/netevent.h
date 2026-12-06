@@ -288,6 +288,29 @@ struct comm_point {
 	size_t http_stored;
 	/** http Entity-Tag */
 	char etag[128];
+	/** DNS-over-HTTPS upstream (client) comm point: strict response
+	 * parsing. Only a HTTP/1.1 2xx final status line is accepted, after
+	 * zero or more interim 1xx responses (not 101) that are skipped,
+	 * header names are case insensitive with optional whitespace after
+	 * the colon, Content-Type and Age are recorded, a repeated
+	 * Content-Length with another value or a repeated Content-Type
+	 * fails, and a body without Content-Length or chunked encoding, or
+	 * an empty body, fails. */
+	int http_doh;
+	/** DoH: the status line has been checked */
+	int http_doh_status_ok;
+	/** DoH: in the header block of an interim 1xx response */
+	int http_doh_in_1xx;
+	/** DoH: Content-Type is application/dns-message */
+	int http_doh_ctype_ok;
+	/** DoH: a Content-Type header has been seen */
+	int http_doh_ctype_seen;
+	/** DoH: a Content-Length header has been seen, with this value */
+	int http_doh_cl_seen;
+	/** DoH: the value of the first Content-Length header */
+	long long http_doh_cl;
+	/** DoH: value of the Age header, or -1 if absent */
+	long long http_doh_age;
 	/* -------- HTTP/2 ------- */
 	/** http2 session */
 	struct http2_session* h2_session;
@@ -935,6 +958,18 @@ void comm_point_tcp_handle_callback(int fd, short event, void* arg);
  * @param arg: the comm_point structure.
  */
 void comm_point_http_handle_callback(int fd, short event, void* arg);
+
+/**
+ * Process one header line of a DNS-over-HTTPS (RFC 8484) response on a
+ * comm point with http_doh set; the strict version of the http client
+ * header parser. Exported for the unit test.
+ * @param c: the http comm point; its http_doh_* and tcp_byte_count,
+ *	http_is_chunked, http_in_headers fields are updated. On the empty
+ *	line that ends the headers, c->buffer is moved over and flipped.
+ * @param line: the header line, zero terminated, without CRLF.
+ * @return 0 if the response must be rejected, 1 to continue.
+ */
+int http_process_initial_header_doh(struct comm_point* c, char* line);
 
 /**
  * HTTP2 session.  HTTP2 related info per comm point.

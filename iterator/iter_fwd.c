@@ -222,7 +222,8 @@ read_fwds_host(struct config_stub* s, struct delegpt* dp)
 	int port;
 	for(p = s->hosts; p; p = p->next) {
 		log_assert(p->str);
-		dname = authextstrtodname(p->str, &port, &tls_auth_name);
+		dname = authextstrtodname(p->str, &port, &tls_auth_name,
+			UNBOUND_DNS_OVER_TLS_PORT);
 		if(!dname) {
 			log_err("cannot parse forward %s server name: '%s'", 
 				s->name, p->str);
@@ -258,8 +259,21 @@ read_fwds_addr(struct config_stub* s, struct delegpt* dp)
 	char* tls_auth_name;
 	for(p = s->addrs; p; p = p->next) {
 		log_assert(p->str);
-		if(!authextstrtoaddr(p->str, &addr, &addrlen, &tls_auth_name)) {
+		/* With forward-https-upstream, ip#authname defaults to the
+		 * https port 443, otherwise to the DNS-over-TLS port 853. */
+		if(!authextstrtoaddr(p->str, &addr, &addrlen, &tls_auth_name,
+			(s->https_upstream?UNBOUND_DNS_OVER_HTTPS_PORT:
+			UNBOUND_DNS_OVER_TLS_PORT))) {
 			log_err("cannot parse forward %s ip address: '%s'", 
+				s->name, p->str);
+			return 0;
+		}
+		if(s->https_upstream && !tls_auth_name) {
+			/* The name is used for SNI, certificate verification
+			 * and the HTTP Host header; never connect without. */
+			log_err("forward-zone %s: forward-https-upstream "
+				"needs an authentication name for every "
+				"forward-addr, as ip#name: '%s'",
 				s->name, p->str);
 			return 0;
 		}
@@ -277,6 +291,91 @@ read_fwds_addr(struct config_stub* s, struct delegpt* dp)
 	return 1;
 }
 
+/** check the DNS-over-HTTPS settings of a forward zone, before its
+ * addresses are read. Returns 0 on a configuration error. */
+static int
+read_fwds_https_check(struct config_stub* s, struct config_file* cfg)
+{
+	if(!s->https_upstream) {
+		if(s->https_path)
+			log_warn("forward-zone %s: forward-https-path is "
+				"ignored without forward-https-upstream: yes",
+				s->name);
+		return 1;
+	}
+#ifndef HAVE_SSL
+	(void)cfg;
+	log_err("forward-zone %s: forward-https-upstream needs a build "
+		"with SSL support", s->name);
+	return 0;
+#else
+#if !defined(HAVE_SSL_SET1_DNSNAME) && !defined(HAVE_SSL_SET1_HOST) && !defined(HAVE_X509_VERIFY_PARAM_SET1_HOST)
+	/* Without a host name check any certificate that chains to the
+	 * bundle would be accepted; refuse to start instead. */
+	(void)cfg;
+	log_err("forward-zone %s: forward-https-upstream needs host name "
+		"verification, which this SSL library does not have",
+		s->name);
+	return 0;
+#else
+	if(s->ssl_upstream || s->tcp_upstream) {
+		log_err("forward-zone %s: forward-https-upstream cannot be "
+			"combined with forward-tls-upstream or "
+			"forward-tcp-upstream", s->name);
+		return 0;
+	}
+	if(s->hosts) {
+		log_err("forward-zone %s: forward-https-upstream is not "
+			"supported with forward-host, use forward-addr "
+			"ip#name", s->name);
+		return 0;
+	}
+	if(!s->addrs) {
+		log_err("forward-zone %s: forward-https-upstream needs at "
+			"least one forward-addr", s->name);
+		return 0;
+	}
+	if(s->https_path) {
+		char* c;
+		if(s->https_path[0] != '/') {
+			log_err("forward-zone %s: forward-https-path must "
+				"start with '/'", s->name);
+			return 0;
+		}
+		/* it goes into the HTTP request line as is */
+		for(c = s->https_path; *c; c++) {
+			if((unsigned char)*c <= 0x20 ||
+				(unsigned char)*c >= 0x7f) {
+				log_err("forward-zone %s: forward-https-path "
+					"has a space or a non-printable "
+					"character", s->name);
+				return 0;
+			}
+		}
+	}
+	/* Without a certificate store the connect SSL_CTX does not set
+	 * SSL_VERIFY_PEER; never send DoH over an unauthenticated
+	 * connection. */
+	if(!(cfg->tls_cert_bundle && cfg->tls_cert_bundle[0]) &&
+		!cfg->tls_win_cert) {
+		log_err("forward-zone %s: forward-https-upstream needs "
+			"tls-cert-bundle or tls-system-cert to verify the "
+			"server certificate", s->name);
+		return 0;
+	}
+#ifndef USE_DOH_UPSTREAM_H2
+	/* HTTP/1.1 only; say so at startup, since a server that answers
+	 * only HTTP/2 fails every query */
+	log_warn("forward-zone %s: forward-https-upstream uses HTTP/1.1 "
+		"only; this build has no HTTP/2 (that needs libnghttp2, "
+		"--with-libnghttp2, and an SSL library with ALPN support), "
+		"servers that answer only HTTP/2 will fail", s->name);
+#endif
+	return 1;
+#endif /* host name verification */
+#endif /* HAVE_SSL */
+}
+
 /** read forwards config */
 static int 
 read_forwards(struct iter_forwards* fwd, struct config_file* cfg)
@@ -284,6 +383,8 @@ read_forwards(struct iter_forwards* fwd, struct config_file* cfg)
 	struct config_stub* s;
 	for(s = cfg->forwards; s; s = s->next) {
 		struct delegpt* dp;
+		if(!read_fwds_https_check(s, cfg))
+			return 0;
 		if(!(dp=read_fwds_name(s)))
 			return 0;
 		if(!read_fwds_host(s, dp) || !read_fwds_addr(s, dp)) {
@@ -302,6 +403,21 @@ read_forwards(struct iter_forwards* fwd, struct config_file* cfg)
 		dp->ssl_upstream = (uint8_t)s->ssl_upstream;
 		/* use TCP for queries to this forwarder */
 		dp->tcp_upstream = (uint8_t)s->tcp_upstream;
+		if(s->https_upstream) {
+			/* DNS-over-HTTPS (RFC 8484) is TLS too, so the
+			 * padding, timeout and RTT branches for TLS apply */
+			dp->https_upstream = 1;
+			dp->ssl_upstream = 1;
+			/* RFC 8484 section 3 leaves the URI template to the
+			 * server; /dns-query is the common choice */
+			dp->https_path = strdup(s->https_path?s->https_path:
+				"/dns-query");
+			if(!dp->https_path) {
+				log_err("out of memory");
+				delegpt_free_mlc(dp);
+				return 0;
+			}
+		}
 		verbose(VERB_QUERY, "Forward zone server list:");
 		delegpt_log(VERB_QUERY, dp);
 		if(!forwards_insert(fwd, LDNS_RR_CLASS_IN, dp))

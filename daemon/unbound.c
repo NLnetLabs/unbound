@@ -169,6 +169,21 @@ int replay_var_compare(const void* ATTR_UNUSED(a), const void* ATTR_UNUSED(b))
 }
 #endif
 
+#if defined(HAVE_GETRLIMIT) && !defined(unbound_testbound)
+/** the outgoing DNS-over-HTTPS connections: a pool of up to
+ * outgoing-num-tcp per thread, next to the TCP and TLS connections */
+static size_t
+checkrlimits_doh_upstream(struct config_file* cfg)
+{
+	struct config_stub* s;
+	for(s = cfg->forwards; s; s = s->next) {
+		if(s->https_upstream)
+			return (size_t)cfg->outgoing_num_tcp;
+	}
+	return 0;
+}
+#endif
+
 /** check file descriptor count */
 static void
 checkrlimits(struct config_file* cfg)
@@ -183,7 +198,8 @@ checkrlimits(struct config_file* cfg)
 		 (cfg->do_ip6?1:0)):cfg->num_ifs);
 	size_t listen_num = list*listen_ifs;
 	size_t outudpnum = (size_t)cfg->outgoing_num_ports;
-	size_t outtcpnum = cfg->outgoing_num_tcp;
+	size_t outtcpnum = cfg->outgoing_num_tcp +
+		checkrlimits_doh_upstream(cfg);
 	size_t misc = 4; /* logfile, pidfile, stdout... */
 	size_t perthread_noudp = listen_num + outtcpnum + 
 		2/*cmdpipe*/ + 2/*libevent*/ + misc; 
