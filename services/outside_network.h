@@ -203,8 +203,11 @@ struct outside_network {
 	/** last of waiting query list */
 	struct waiting_tcp* tcp_wait_last;
 
-	/** running configuration, for the DNS-over-HTTPS User-Agent */
-	struct config_file* cfg;
+	/** the User-Agent of DNS-over-HTTPS requests, NULL for none. A
+	 * copy per thread, made from the config at the start and at
+	 * fast_reload, so that set_option in another thread does not
+	 * free it while a query is sent. */
+	char* doh_user_agent;
 	/** timeout in milliseconds for the TCP connect plus TLS handshake
 	 * of a DNS-over-HTTPS upstream query */
 	int https_upstream_connect_timeout;
@@ -654,7 +657,8 @@ struct doh_query {
 	/** the absolute deadline */
 	struct timeval deadline;
 	/** response body (the DNS message), capped at DOH_MAX_MESSAGE_SIZE;
-	 * allocated when the connection starts */
+	 * HTTP/1.1 allocates it when the connection starts, HTTP/2 when
+	 * the body arrives, sized to it. NULL while the query waits */
 	struct sldns_buffer* resp;
 	/** response body was larger than DOH_MAX_MESSAGE_SIZE */
 	int resp_overflow;
@@ -664,10 +668,14 @@ struct doh_query {
 	int ctype_ok;
 	/** value of the response Age header, or -1 if absent */
 	long long age;
-	/** if the query is on the wait list */
+	/** if the query is on a wait list: the outnet one, for a free
+	 * slot, or the one of wait_h2 */
 	int on_wait_list;
-	/** next on the wait list */
-	struct doh_query* wait_next;
+	/** the pooled HTTP/2 connection whose list it is on, waiting for a
+	 * stream there; NULL on the outnet wait list */
+	struct doh_h2_conn* wait_h2;
+	/** prev and next on the wait list */
+	struct doh_query* wait_prev, *wait_next;
 	/** prev and next in the list of all live doh queries (outnet) */
 	struct doh_query* all_prev, *all_next;
 	/** the outgoing interface of its connection, for dnstap */
@@ -705,11 +713,21 @@ struct doh_query {
 	int ctype_seen;
 	/** if the response broke a header rule */
 	int h2_bad;
+	/** if an invalid Age was logged for the stream */
+	int age_logged;
+	/** bytes of resp counted in the resp_mem of its connection */
+	size_t h2_resp_mem;
+	/** bytes of the response header fields on the stream, counted as
+	 * for SETTINGS_MAX_HEADER_LIST_SIZE */
+	size_t h2_hdr_len;
 	/** if the server ended the stream (END_STREAM received) */
 	int h2_end;
 	/** if the query was sent again after REFUSED_STREAM or GOAWAY;
 	 * that happens only once */
 	int h2_requeued;
+	/** number of times it was attached to an HTTP/2 connection; a
+	 * query is not sent again after DOH_H2_MAX_TRIES of them */
+	int h2_tries;
 	/** if on the outnet done list */
 	int on_done_list;
 	/** when on the done list: dispatch again instead of finishing */
@@ -792,11 +810,21 @@ struct doh_h2_conn {
 	/** runs while a PING is unanswered, any frame received stops it;
 	 * when it fires, the connection is silent */
 	struct comm_timer* ping_timer;
+	/** runs while output waits to be written and SSL_write takes none
+	 * of it; when it fires, the server does not read */
+	struct comm_timer* write_timer;
 	/** queries attached to the connection, submitted or waiting for
 	 * the handshake */
 	struct doh_query* q_first, *q_last;
 	/** number of queries attached */
 	int num_queries;
+	/** queries that wait for a stream on it, while it is in the pool
+	 * and full; they go to the outnet wait list when it leaves the
+	 * pool */
+	struct doh_query* w_first, *w_last;
+	/** bytes of response buffers of the attached queries, capped at
+	 * DOH_H2_RESP_MAX */
+	size_t resp_mem;
 	/** number of frames received; tells a slow stream on a live
 	 * connection from a silent connection. 64 bits, a hostile
 	 * server's frame flood cannot wrap it */
@@ -811,6 +839,22 @@ struct doh_h2_conn {
 	int pump_again;
 	/** bytes nghttp2 has allocated for this session */
 	size_t mem;
+	/** if an nghttp2 allocation was refused, over DOH_H2_MEM_MAX; the
+	 * connection then dies before nghttp2 runs again */
+	int mem_over;
+	/** the frame header in progress of the bytes from the server,
+	 * doh_h2_frame_scan */
+	uint8_t fh[9];
+	/** bytes in fh */
+	size_t fh_len;
+	/** payload bytes of the current frame still to come */
+	size_t f_left;
+	/** CONTINUATION frames since the last HEADERS or PUSH_PROMISE */
+	int f_cont;
+	/** if nghttp2 refused to clear the user data of a detached
+	 * stream: it may still hold a query that is freed, so the
+	 * connection dies before nghttp2 runs again */
+	int user_data_stale;
 	/** prev and next in outnet->doh_h2_all */
 	struct doh_h2_conn* all_prev, *all_next;
 };
@@ -1252,6 +1296,9 @@ void doh_h2_read_timer_cb(void* arg);
 /** PING of an HTTP/2 DoH connection not answered in time */
 void doh_h2_ping_timer_cb(void* arg);
 
+/** output of an HTTP/2 DoH connection not written in time */
+void doh_h2_write_timer_cb(void* arg);
+
 /* Unit test entry points for the HTTP/2 protocol layer: a connection
  * without socket or SSL; the test moves its bytes with an nghttp2
  * server session. */
@@ -1277,10 +1324,27 @@ void doh_h2_test_h1_only_set(struct doh_h2_conn* hc);
  * is removed */
 int doh_h2_test_h1_only(struct outside_network* outnet,
 	struct serviced_query* sq);
+/** true if the connection takes another query (doh_h2_has_room) */
+int doh_h2_test_has_room(struct doh_h2_conn* hc);
+/** put the query on the wait list of the pooled connection */
+void doh_h2_test_wait_add(struct doh_h2_conn* hc, struct doh_query* doh);
+/** dispatch a new query, as serviced_doh_send does (doh_dispatch) */
+int doh_h2_test_dispatch(struct doh_query* doh);
+/** take the connection out of the pool (doh_h2_pool_remove) */
+void doh_h2_test_pool_remove(struct doh_h2_conn* hc);
+/** if a query for the full pooled connection opens a new one, with a
+ * free slot or not (doh_h2_full_new_conn) */
+int doh_h2_test_full_new_conn(struct doh_h2_conn* hc, int slot);
 #endif /* USE_DOH_UPSTREAM_H2 */
 
 /** compare function of the HTTP/2 DoH pool and h1-only trees */
 int doh_h2_key_cmp(const void* key1, const void* key2);
+
+/** unit test entry points: put a DoH query on the wait list, take it
+ * off the wait list */
+void doh_test_wait_add(struct outside_network* outnet, struct doh_query* doh);
+void doh_test_wait_remove(struct outside_network* outnet,
+	struct doh_query* doh);
 
 /** callback for the connect deadline of a DNS-over-HTTPS query */
 void doh_connect_timer_cb(void* arg);
@@ -1301,6 +1365,18 @@ void doh_start_timer_cb(void* arg);
  * @return 0 if the message is malformed (it is then partly changed).
  */
 int doh_subtract_age(uint8_t* pkt, size_t len, uint32_t age);
+
+/**
+ * The timeout of a DNS-over-HTTPS query: as for DNS-over-TLS, the rtt,
+ * or tcp-auth-query-timeout for a server without an rtt estimate, at
+ * most twice tcp-auth-query-timeout (no cap when that is 0) and at most
+ * RTT_MAX_TIMEOUT (infra-cache-max-rtt). It is at least RTT_MIN_TIMEOUT
+ * (infra-cache-min-rtt), also when that is above the cap.
+ * @param rtt: the retransmit timeout of the server, in msec.
+ * @param auth_timeout: tcp-auth-query-timeout, in msec.
+ * @return the timeout in msec.
+ */
+int doh_query_timeout(int rtt, int auth_timeout);
 
 /**
  * Check that the question section of a DNS-over-HTTPS response is the
@@ -1325,11 +1401,23 @@ int doh_question_match(struct serviced_query* sq, uint8_t* pkt, size_t len);
  * @param path: the URI path, starts with '/'.
  * @param msg: the DNS message.
  * @param msglen: length of msg.
- * @param cfg: for the User-Agent setting, or NULL for none.
+ * @param ua: the User-Agent, or NULL for none.
  * @return 0 if it does not fit.
  */
 int doh_build_request(struct sldns_buffer* buf, char* host, int port,
-	char* path, uint8_t* msg, size_t msglen, struct config_file* cfg);
+	char* path, uint8_t* msg, size_t msglen, const char* ua);
+
+/**
+ * Set the User-Agent of DNS-over-HTTPS requests from the config:
+ * http-user-agent, or the package name and version if that is empty,
+ * or none with hide-http-user-agent. The outside network keeps a copy;
+ * call it from the thread that owns the outside network.
+ * @param outnet: the outside network.
+ * @param cfg: the config.
+ * @return 0 when out of memory, the old value is kept.
+ */
+int outnet_doh_set_user_agent(struct outside_network* outnet,
+	struct config_file* cfg);
 
 /** compare function of pending rbtree */
 int pending_cmp(const void* key1, const void* key2);

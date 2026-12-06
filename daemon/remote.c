@@ -5121,6 +5121,18 @@ fr_check_tag_datas(struct fast_reload_thread* fr, struct config_file* newcfg)
 	return 1;
 }
 
+/** fast reload thread, if a forward zone uses forward-https-upstream */
+static int
+fr_cfg_has_https_upstream(struct config_file* cfg)
+{
+	struct config_stub* s;
+	for(s = cfg->forwards; s; s = s->next) {
+		if(s->https_upstream)
+			return 1;
+	}
+	return 0;
+}
+
 /** fast reload thread, check compatible config items */
 static int
 fr_check_compat_cfg(struct fast_reload_thread* fr, struct config_file* newcfg)
@@ -5177,6 +5189,14 @@ fr_check_compat_cfg(struct fast_reload_thread* fr, struct config_file* newcfg)
 	FR_CHECK_CHANGED_CFG_STRLIST("tls-additional-port", tls_additional_port, changed_str);
 	FR_CHECK_CHANGED_CFG_STR("interface-automatic-ports", if_automatic_ports, changed_str);
 	FR_CHECK_CHANGED_CFG("udp-upstream-without-downstream", udp_upstream_without_downstream, changed_str);
+	/* The file descriptor limit check at start and reload counts
+	 * outgoing-num-tcp more per thread for the DNS-over-HTTPS
+	 * connections, only if a forward uses it; fast_reload does not
+	 * redo that check, so it cannot add the first one. */
+	if(!fr_cfg_has_https_upstream(cfg) &&
+		fr_cfg_has_https_upstream(newcfg))
+		fr_add_incompatible_option("forward-https-upstream",
+			changed_str, sizeof(changed_str));
 
 	if(changed_str[0] != 0) {
 		/* The new config changes some items that do not work with
@@ -8176,6 +8196,8 @@ fr_worker_pickup_outside_network(struct worker* worker)
 		cfg->https_upstream_connect_timeout;
 	outnet->https_upstream_idle_timeout =
 		cfg->https_upstream_idle_timeout;
+	/* on failure the old User-Agent stays */
+	(void)outnet_doh_set_user_agent(outnet, cfg);
 	outnet->delayclose = cfg->delay_close;
 	if(worker->daemon->fast_reload_thread->sslctxs_changed) {
 		outnet->sslctx = worker->daemon->connect_dot_sslctx;

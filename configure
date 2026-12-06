@@ -22635,10 +22635,79 @@ else $as_nop
 fi
 printf "%s\n" "#define HAVE_DECL_NGHTTP2_SESSION_MEM_RECV2 $ac_have_decl" >>confdefs.h
 
-        if test "x$ac_cv_func_SSL_set_alpn_protos" = xyes -a "x$ac_cv_func_SSL_get0_alpn_selected" = xyes; then
+            ac_fn_check_decl "$LINENO" "nghttp2_option_set_max_outbound_ack" "ac_cv_have_decl_nghttp2_option_set_max_outbound_ack" "$ac_includes_default
+    #include <nghttp2/nghttp2.h>
+
+" "$ac_c_undeclared_builtin_options" "CFLAGS"
+if test "x$ac_cv_have_decl_nghttp2_option_set_max_outbound_ack" = xyes
+then :
+  ac_have_decl=1
+else $as_nop
+  ac_have_decl=0
+fi
+printf "%s\n" "#define HAVE_DECL_NGHTTP2_OPTION_SET_MAX_OUTBOUND_ACK $ac_have_decl" >>confdefs.h
+ac_fn_check_decl "$LINENO" "nghttp2_option_set_max_settings" "ac_cv_have_decl_nghttp2_option_set_max_settings" "$ac_includes_default
+    #include <nghttp2/nghttp2.h>
+
+" "$ac_c_undeclared_builtin_options" "CFLAGS"
+if test "x$ac_cv_have_decl_nghttp2_option_set_max_settings" = xyes
+then :
+  ac_have_decl=1
+else $as_nop
+  ac_have_decl=0
+fi
+printf "%s\n" "#define HAVE_DECL_NGHTTP2_OPTION_SET_MAX_SETTINGS $ac_have_decl" >>confdefs.h
+ac_fn_check_decl "$LINENO" "nghttp2_option_set_max_continuations" "ac_cv_have_decl_nghttp2_option_set_max_continuations" "$ac_includes_default
+    #include <nghttp2/nghttp2.h>
+
+" "$ac_c_undeclared_builtin_options" "CFLAGS"
+if test "x$ac_cv_have_decl_nghttp2_option_set_max_continuations" = xyes
+then :
+  ac_have_decl=1
+else $as_nop
+  ac_have_decl=0
+fi
+printf "%s\n" "#define HAVE_DECL_NGHTTP2_OPTION_SET_MAX_CONTINUATIONS $ac_have_decl" >>confdefs.h
+
+                    if test "x$ac_cv_func_SSL_set_alpn_protos" = xyes -a "x$ac_cv_func_SSL_get0_alpn_selected" = xyes; then
+	{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for nghttp2 1.33.0 or later, for HTTP/2 to DNS-over-HTTPS upstreams" >&5
+printf %s "checking for nghttp2 1.33.0 or later, for HTTP/2 to DNS-over-HTTPS upstreams... " >&6; }
+	cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+$ac_includes_default
+#include <nghttp2/nghttp2.h>
+
+int
+main (void)
+{
+
+#if !defined(NGHTTP2_VERSION_NUM) || NGHTTP2_VERSION_NUM < 0x012100
+#error "nghttp2 older than 1.33.0"
+#endif
+	(void)0;
+
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+
+	{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf "%s\n" "yes" >&6; }
 
 printf "%s\n" "#define USE_DOH_UPSTREAM_H2 1" >>confdefs.h
 
+
+else $as_nop
+
+	{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+	{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: WARNING: libnghttp2 is older than 1.33.0: forward-https-upstream uses HTTP/1.1 only" >&5
+printf "%s\n" "$as_me: WARNING: libnghttp2 is older than 1.33.0: forward-https-upstream uses HTTP/1.1 only" >&2;}
+
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
     fi
 fi
 

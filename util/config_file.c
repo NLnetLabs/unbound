@@ -722,7 +722,13 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	else S_YNO("hide-http-user-agent:", hide_http_user_agent)
 	else S_STR("identity:", identity)
 	else S_STR("version:", version)
-	else S_STR("http-user-agent:", http_user_agent)
+	else if(strcmp(opt, "http-user-agent:") == 0) {
+		/* it goes in a request header; keep the old value on error */
+		if(!cfg_http_field_value_ok(val))
+			return 0;
+		free(cfg->http_user_agent);
+		return (cfg->http_user_agent = strdup(val)) != NULL;
+	}
 	else if(strcmp(opt, "nsid:") == 0) {
 		free(cfg->nsid_cfg_str);
 		if (!(cfg->nsid_cfg_str = strdup(val)))
@@ -1628,6 +1634,15 @@ config_read(struct config_file* cfg, const char* filename, const char* chroot)
 		return 0;
 	}
 
+	if(cfg->http_user_agent &&
+		!cfg_http_field_value_ok(cfg->http_user_agent)) {
+		fprintf(stderr, "read %s failed: http-user-agent has a "
+			"control character, such as CR or LF, or a space or "
+			"tab at the start or the end\n", fname);
+		errno=EINVAL;
+		return 0;
+	}
+
 	config_auto_slab_values(cfg);
 	if(!init_cookie_secret(cfg))
 		return 0;
@@ -2355,6 +2370,23 @@ static int isalldigit(const char* str, size_t l)
 	for(i=0; i<l; i++)
 		if(!isdigit((unsigned char)str[i]))
 			return 0;
+	return 1;
+}
+
+int
+cfg_http_field_value_ok(const char* str)
+{
+	const unsigned char* p;
+	for(p = (const unsigned char*)str; *p; p++) {
+		/* RFC 9110 section 5.5: field-vchar, SP and HTAB */
+		if((*p < 0x20 && *p != '\t') || *p == 0x7f)
+			return 0;
+	}
+	/* and no SP or HTAB at the start or the end; HTTP/2 treats a
+	 * field value with one as malformed (RFC 9113 section 8.2.1) */
+	if(p != (const unsigned char*)str && (str[0] == ' ' ||
+		str[0] == '\t' || p[-1] == ' ' || p[-1] == '\t'))
+		return 0;
 	return 1;
 }
 

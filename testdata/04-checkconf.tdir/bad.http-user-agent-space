@@ -1,0 +1,6 @@
+server:
+	chroot: ""
+	username: ""
+	directory: ""
+	pidfile: ""
+	http-user-agent: "ua/1.0 "

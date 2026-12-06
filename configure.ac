@@ -1682,9 +1682,31 @@ if test x_$withval = x_yes -o x_$withval != x_no; then
     AC_CHECK_DECLS([nghttp2_session_mem_recv2], [], [], [AC_INCLUDES_DEFAULT
     #include <nghttp2/nghttp2.h>
     ])
-    dnl HTTP/2 for DNS-over-HTTPS upstreams needs a per-SSL ALPN offer
+    dnl nghttp2_option setters of newer nghttp2 that the DoH upstream
+    dnl client uses where they exist; older versions keep their defaults.
+    AC_CHECK_DECLS([nghttp2_option_set_max_outbound_ack, nghttp2_option_set_max_settings, nghttp2_option_set_max_continuations], [], [], [AC_INCLUDES_DEFAULT
+    #include <nghttp2/nghttp2.h>
+    ])
+    dnl HTTP/2 for DNS-over-HTTPS upstreams needs a per-SSL ALPN offer,
+    dnl and nghttp2 1.33.0 or later: before it,
+    dnl nghttp2_session_set_stream_user_data cannot clear the user data
+    dnl of a request that still waits in the nghttp2 queue.
     if test "x$ac_cv_func_SSL_set_alpn_protos" = xyes -a "x$ac_cv_func_SSL_get0_alpn_selected" = xyes; then
+	AC_MSG_CHECKING([for nghttp2 1.33.0 or later, for HTTP/2 to DNS-over-HTTPS upstreams])
+	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([AC_INCLUDES_DEFAULT
+#include <nghttp2/nghttp2.h>
+], [
+#if !defined(NGHTTP2_VERSION_NUM) || NGHTTP2_VERSION_NUM < 0x012100
+#error "nghttp2 older than 1.33.0"
+#endif
+	(void)0;
+])], [
+	AC_MSG_RESULT(yes)
 	AC_DEFINE([USE_DOH_UPSTREAM_H2], [1], [Define this to use HTTP/2 for DNS-over-HTTPS upstreams (forward-https-upstream).])
+	], [
+	AC_MSG_RESULT(no)
+	AC_MSG_WARN([libnghttp2 is older than 1.33.0: forward-https-upstream uses HTTP/1.1 only])
+	])
     fi
 fi
 

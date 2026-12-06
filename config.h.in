@@ -134,6 +134,18 @@
    don't. */
 #undef HAVE_DECL_INET_PTON
 
+/* Define to 1 if you have the declaration of
+   `nghttp2_option_set_max_continuations', and to 0 if you don't. */
+#undef HAVE_DECL_NGHTTP2_OPTION_SET_MAX_CONTINUATIONS
+
+/* Define to 1 if you have the declaration of
+   `nghttp2_option_set_max_outbound_ack', and to 0 if you don't. */
+#undef HAVE_DECL_NGHTTP2_OPTION_SET_MAX_OUTBOUND_ACK
+
+/* Define to 1 if you have the declaration of
+   `nghttp2_option_set_max_settings', and to 0 if you don't. */
+#undef HAVE_DECL_NGHTTP2_OPTION_SET_MAX_SETTINGS
+
 /* Define to 1 if you have the declaration of `nghttp2_session_mem_recv2', and
    to 0 if you don't. */
 #undef HAVE_DECL_NGHTTP2_SESSION_MEM_RECV2

@@ -286,6 +286,9 @@ struct comm_point {
 	struct sldns_buffer* http_temp;
 	/** http stored content in buffer */
 	size_t http_stored;
+	/** http header line: bytes after the buffer position already
+	 * scanned for the linefeed that ends the line, not found yet */
+	size_t http_scanned;
 	/** http Entity-Tag */
 	char etag[128];
 	/** DNS-over-HTTPS upstream (client) comm point: strict response

@@ -959,10 +959,14 @@ These options are part of the ``server:`` section.
     On HTTP/2 it also covers the server's SETTINGS frame, which the server
     sends first; a connection without it in time is closed and its queries
     fail.
+    An HTTP/2 connection whose server takes none of the pending output for
+    this long, but at least 1 second, is closed too, and its queries fail.
     The whole query, including the time it waits for a free connection, has
     a separate deadline: the server's retransmit timeout, at least
     :ref:`tcp-auth-query-timeout<unbound.conf.tcp-auth-query-timeout>` for
-    unknown servers and at most twice that value.
+    unknown servers and at most twice that value (no such cap when it is 0),
+    within :ref:`infra-cache-min-rtt<unbound.conf.infra-cache-min-rtt>` and
+    :ref:`infra-cache-max-rtt<unbound.conf.infra-cache-max-rtt>`.
 
     Default: ``1500`` (1.5 seconds)
 
@@ -1838,6 +1842,14 @@ These options are part of the ``server:`` section.
 @@UAHL@unbound.conf@http-user-agent@@: *<string>*
     Set the HTTP User-Agent header for outgoing HTTP requests.
     If set to ``""``, then the package name and version are used.
+    Control characters, such as CR and LF, are not allowed, and neither is
+    a space or tab at the start or the end.
+    The DNS-over-HTTPS upstream requests of
+    :ref:`forward-https-upstream<unbound.conf.forward.forward-https-upstream>`
+    take this option, and
+    :ref:`hide-http-user-agent<unbound.conf.hide-http-user-agent>`, at start,
+    reload and fast_reload; a change with ``unbound-control set_option``
+    does not apply to them.
 
     Default: ``""``
 
@@ -3966,16 +3978,23 @@ cache).
     Send the queries to this forwarder with DNS-over-HTTPS (RFC 8484), as a
     POST of the DNS message over TLS.
     The connection offers the ALPN protocols ``h2`` and ``http/1.1``; over
-    HTTP/2 the queries to a server share one connection per thread, over
-    HTTP/1.1 every query has its own connection.
-    HTTP/2 needs a build with libnghttp2 (``--with-libnghttp2``) and an SSL
-    library with ALPN support; without them every query uses HTTP/1.1 and a
-    warning is logged at startup.
+    HTTP/2 the queries to a server share one connection per thread, up to
+    100 queries at a time or the server's ``SETTINGS_MAX_CONCURRENT_STREAMS``
+    if that is lower; more queries wait, and above 100 they open a second
+    connection to the server if one is free.
+    The response buffers of the queries on one connection take at most
+    1 MiB; a response that does not fit fails its query.
+    Over HTTP/1.1 every query has its own connection.
+    HTTP/2 needs a build with libnghttp2 1.33.0 or later
+    (``--with-libnghttp2``) and an SSL library with ALPN support; without
+    them every query uses HTTP/1.1 and a warning is logged at startup.
     Every :ref:`forward-addr<unbound.conf.forward.forward-addr>` must have a
     ``'#'`` authentication name, for example
     ``1.1.1.1#cloudflare-dns.com``; it is used for the certificate check, as
     the HTTP Host and, unless
     :ref:`tls-use-sni<unbound.conf.tls-use-sni>` is ``no``, for SNI.
+    The name is a host name of at most 253 characters, in labels of letters,
+    digits, ``'-'`` and ``'_'``, or an IP address.
     Without ``'@'`` the port is 443.
     A :ref:`tls-cert-bundle<unbound.conf.tls-cert-bundle>` or
     :ref:`tls-system-cert<unbound.conf.tls-system-cert>` is required, and an
@@ -3989,7 +4008,10 @@ cache).
     There is no fallback to DNS-over-TLS or plain DNS to the forwarders.
     The connections are a pool of up to
     :ref:`outgoing-num-tcp<unbound.conf.outgoing-num-tcp>` per thread, in
-    addition to the ones for TCP and TLS.
+    addition to the ones for TCP and TLS; the file descriptor limit check
+    at start and reload counts them.
+    So ``unbound-control fast_reload`` refuses a config that has the first
+    forward zone with this option; use reload or restart for that.
 
     Default: ``no``
 

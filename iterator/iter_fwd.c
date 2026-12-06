@@ -249,6 +249,41 @@ read_fwds_host(struct config_stub* s, struct delegpt* dp)
 	return 1;
 }
 
+/** true if a forward-https-upstream authname can be used: it is the
+ * TLS name and the HTTP authority (RFC 3986 section 3.2.2). That is a
+ * host name of at most 253 bytes, in labels of 1 to 63 letters, digits,
+ * '-' and '_', with an optional final dot, or an IP address literal. */
+static int
+fwd_https_authname_ok(const char* nm)
+{
+	struct sockaddr_storage addr;
+	socklen_t addrlen;
+	size_t len = strlen(nm), lab = 0;
+	const char* c;
+	if(strchr(nm, ':')) {
+		/* an IPv6 literal, without a zone id */
+		return !strchr(nm, '%') && ipstrtoaddr(nm,
+			UNBOUND_DNS_OVER_HTTPS_PORT, &addr, &addrlen);
+	}
+	if(len > 0 && nm[len-1] == '.')
+		len--;
+	if(len == 0 || len > 253)
+		return 0;
+	for(c = nm; *c; c++) {
+		if(*c == '.') {
+			if(lab == 0)
+				return 0; /* an empty label */
+			lab = 0;
+		} else if((*c >= 'a' && *c <= 'z') || (*c >= 'A' &&
+			*c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' ||
+			*c == '_') {
+			if(++lab > 63)
+				return 0;
+		} else	return 0;
+	}
+	return 1;
+}
+
 /** set fwd server addresses */
 static int 
 read_fwds_addr(struct config_stub* s, struct delegpt* dp)
@@ -275,6 +310,14 @@ read_fwds_addr(struct config_stub* s, struct delegpt* dp)
 				"needs an authentication name for every "
 				"forward-addr, as ip#name: '%s'",
 				s->name, p->str);
+			return 0;
+		}
+		if(s->https_upstream && !fwd_https_authname_ok(tls_auth_name)) {
+			/* the name is not printed, it may hold odd bytes */
+			log_err("forward-zone %s: forward-https-upstream "
+				"needs a host name or an IP address as the "
+				"authentication name, of at most 253 bytes in "
+				"labels of letters, digits, '-' and '_'", s->name);
 			return 0;
 		}
 #if ! defined(HAVE_SSL_SET1_HOST) && ! defined(HAVE_X509_VERIFY_PARAM_SET1_HOST)
@@ -367,9 +410,10 @@ read_fwds_https_check(struct config_stub* s, struct config_file* cfg)
 	/* HTTP/1.1 only; say so at startup, since a server that answers
 	 * only HTTP/2 fails every query */
 	log_warn("forward-zone %s: forward-https-upstream uses HTTP/1.1 "
-		"only; this build has no HTTP/2 (that needs libnghttp2, "
-		"--with-libnghttp2, and an SSL library with ALPN support), "
-		"servers that answer only HTTP/2 will fail", s->name);
+		"only; this build has no HTTP/2 (that needs libnghttp2 "
+		"1.33.0 or later, --with-libnghttp2, and an SSL library with "
+		"ALPN support), servers that answer only HTTP/2 will fail",
+		s->name);
 #endif
 	return 1;
 #endif /* host name verification */

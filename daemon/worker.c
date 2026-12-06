@@ -2371,7 +2371,10 @@ worker_init(struct worker* worker, struct config_file *cfg,
 		return 0;
 	}
 	/* DNS-over-HTTPS upstream settings */
-	worker->back->cfg = cfg;
+	if(!outnet_doh_set_user_agent(worker->back, cfg)) {
+		worker_delete(worker);
+		return 0;
+	}
 	worker->back->https_upstream_connect_timeout =
 		cfg->https_upstream_connect_timeout;
 	worker->back->https_upstream_idle_timeout =

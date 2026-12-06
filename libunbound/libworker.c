@@ -249,7 +249,10 @@ libworker_setup(struct ub_ctx* ctx, int is_bg, struct ub_event_base* eb)
 		return NULL;
 	}
 	/* DNS-over-HTTPS upstream settings */
-	w->back->cfg = cfg;
+	if(!outnet_doh_set_user_agent(w->back, cfg)) {
+		libworker_delete(w);
+		return NULL;
+	}
 	w->back->https_upstream_connect_timeout =
 		cfg->https_upstream_connect_timeout;
 	w->back->https_upstream_idle_timeout =

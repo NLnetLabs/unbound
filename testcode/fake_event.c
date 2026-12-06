@@ -1187,6 +1187,14 @@ outside_network_delete(struct outside_network* outnet)
 	free(outnet);
 }
 
+int
+outnet_doh_set_user_agent(struct outside_network* ATTR_UNUSED(outnet),
+	struct config_file* ATTR_UNUSED(cfg))
+{
+	/* DNS-over-HTTPS is not replayed */
+	return 1;
+}
+
 void
 outside_network_quit_prepare(struct outside_network* ATTR_UNUSED(outnet))
 {
@@ -1656,6 +1664,11 @@ void doh_h2_read_timer_cb(void* ATTR_UNUSED(arg))
 }
 
 void doh_h2_ping_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void doh_h2_write_timer_cb(void* ATTR_UNUSED(arg))
 {
 	log_assert(0);
 }

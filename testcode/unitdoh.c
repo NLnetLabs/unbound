@@ -53,6 +53,17 @@
 #include "iterator/iter_fwd.h"
 #include "iterator/iter_delegpt.h"
 #include "util/netevent.h"
+#include "util/ub_event.h"
+#include "util/rtt.h"
+#include "iterator/iterator.h"
+#include <limits.h>
+#ifdef HAVE_UNISTD_H
+#include <unistd.h>
+#endif
+#ifndef USE_WINSOCK
+#include <sys/socket.h>
+#include <sys/ioctl.h>
+#endif
 #ifdef USE_DOH_UPSTREAM_H2
 #include <nghttp2/nghttp2.h>
 /* nghttp2 without the nghttp2_ssize API (added in 1.60): the ssize_t
@@ -154,8 +165,72 @@ static void doh_request_test(void)
 	/* does not fit */
 	unit_assert(!doh_build_request(tiny, "dns.example", 443, "/dns-query",
 		msg, sizeof(msg), NULL));
+	/* the User-Agent */
+	unit_assert(doh_build_request(buf, "dns.example", 443, "/q", msg,
+		sizeof(msg), "test-ua/1.0"));
+	req = (char*)sldns_buffer_begin(buf);
+	req[sldns_buffer_limit(buf) - sizeof(msg)] = 0;
+	unit_assert(strstr(req, "\r\nUser-Agent: test-ua/1.0\r\n") != NULL);
 	sldns_buffer_free(buf);
 	sldns_buffer_free(tiny);
+}
+
+/** DNS-over-HTTPS upstream: the outside network keeps its own copy of
+ * the User-Agent, so set_option, which frees the config string in
+ * another thread, does not change what a query reads */
+static void doh_user_agent_test(void)
+{
+	struct outside_network outnet;
+	struct config_file* cfg = config_create();
+	unit_show_func("services/outside_network.c",
+		"outnet_doh_set_user_agent");
+	unit_assert(cfg);
+	memset(&outnet, 0, sizeof(outnet));
+	/* the default is the package name and version */
+	unit_assert(outnet_doh_set_user_agent(&outnet, cfg));
+	unit_assert(outnet.doh_user_agent && strcmp(outnet.doh_user_agent,
+		PACKAGE_NAME "/" PACKAGE_VERSION) == 0);
+	unit_assert(config_set_option(cfg, "http-user-agent:", "a/1"));
+	unit_assert(outnet_doh_set_user_agent(&outnet, cfg));
+	unit_assert(strcmp(outnet.doh_user_agent, "a/1") == 0);
+	/* a later set_option does not touch the copy; a fast_reload
+	 * picks it up */
+	unit_assert(config_set_option(cfg, "http-user-agent:", "b/2"));
+	unit_assert(strcmp(outnet.doh_user_agent, "a/1") == 0);
+	unit_assert(outnet_doh_set_user_agent(&outnet, cfg));
+	unit_assert(strcmp(outnet.doh_user_agent, "b/2") == 0);
+	/* hidden: none */
+	unit_assert(config_set_option(cfg, "hide-http-user-agent:", "yes"));
+	unit_assert(outnet_doh_set_user_agent(&outnet, cfg));
+	unit_assert(outnet.doh_user_agent == NULL);
+	config_delete(cfg);
+}
+
+/** DNS-over-HTTPS upstream: the query timeout from the rtt and
+ * tcp-auth-query-timeout, also at 0 and at values where twice the
+ * timeout does not fit in an int */
+static void doh_timeout_test(void)
+{
+	unit_show_func("services/outside_network.c", "doh_query_timeout");
+	/* known server: the rtt; unknown server: tcp-auth-query-timeout */
+	unit_assert(doh_query_timeout(100, 3000) == 100);
+	unit_assert(doh_query_timeout(UNKNOWN_SERVER_NICENESS, 3000) == 3000);
+	/* capped at twice tcp-auth-query-timeout */
+	unit_assert(doh_query_timeout(10000, 3000) == 6000);
+	/* 0: no cap, the rtt, as on the DNS-over-TLS path */
+	unit_assert(doh_query_timeout(UNKNOWN_SERVER_NICENESS, 0) ==
+		UNKNOWN_SERVER_NICENESS);
+	unit_assert(doh_query_timeout(RTT_MAX_TIMEOUT, 0) == RTT_MAX_TIMEOUT);
+	/* twice these overflows an int; at most the largest rtt, which
+	 * keeps the deadline in msec within an int */
+	unit_assert(doh_query_timeout(UNKNOWN_SERVER_NICENESS, 1073741824)
+		== RTT_MAX_TIMEOUT);
+	unit_assert(doh_query_timeout(100, 1073741824) == 100);
+	unit_assert(doh_query_timeout(UNKNOWN_SERVER_NICENESS, INT_MAX)
+		== RTT_MAX_TIMEOUT);
+	/* never below the smallest rtt */
+	unit_assert(doh_query_timeout(UNKNOWN_SERVER_NICENESS, 1) ==
+		RTT_MIN_TIMEOUT);
 }
 
 /** DNS-over-HTTPS upstream: Age subtraction, RFC 8484 section 5.1 */
@@ -308,7 +383,106 @@ static void doh_config_test(void)
 	s = doh_stub("192.0.2.1#dns.example", 1, 0);
 	s->https_path = strdup("/a b");
 	unit_assert(!doh_apply(s, "/etc/ssl/cert.pem", NULL, NULL));
+	/* the #authname is checked at load time: it is the TLS name and
+	 * the HTTP authority. Empty, odd bytes, an empty label, a label
+	 * over 63 or a name over 253 bytes are refused. */
+	unit_assert(!doh_apply(doh_stub("192.0.2.1#", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
+	unit_assert(!doh_apply(doh_stub("192.0.2.1#dns\001example", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
+	unit_assert(!doh_apply(doh_stub("192.0.2.1#dns/example", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
+	unit_assert(!doh_apply(doh_stub("192.0.2.1#dns..example", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
+	unit_assert(!doh_apply(doh_stub("192.0.2.1#.", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
+	{
+		char nm[400];
+		size_t i;
+		memcpy(nm, "192.0.2.1#", 10);
+		/* a label of 64 */
+		for(i = 10; i < 10+64; i++)
+			nm[i] = 'a';
+		memcpy(nm+i, ".example", 9);
+		unit_assert(!doh_apply(doh_stub(nm, 1, 0),
+			"/etc/ssl/cert.pem", NULL, NULL));
+		/* 254 bytes in labels of 50 */
+		for(i = 10; i < 10+254; i++)
+			nm[i] = ((i-10)%51 == 50)?'.':'a';
+		nm[i] = 0;
+		unit_assert(!doh_apply(doh_stub(nm, 1, 0),
+			"/etc/ssl/cert.pem", NULL, NULL));
+		/* 253 is fine */
+		nm[10+253] = 0;
+		unit_assert(doh_apply(doh_stub(nm, 1, 0),
+			"/etc/ssl/cert.pem", NULL, NULL));
+	}
+	/* accepted: a trailing dot, an IPv4 and an IPv6 literal */
+	unit_assert(doh_apply(doh_stub("192.0.2.1#dns.example.", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
+	unit_assert(doh_apply(doh_stub("192.0.2.1#192.0.2.1", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
+	unit_assert(doh_apply(doh_stub("2001:db8::1#2001:db8::1", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
+	unit_assert(!doh_apply(doh_stub("2001:db8::1#2001:db8::zz", 1, 0),
+		"/etc/ssl/cert.pem", NULL, NULL));
 #endif /* host name verification */
+}
+
+/** DNS-over-HTTPS upstream: http-user-agent goes in a request header;
+ * control bytes such as CR and LF are refused at config load and by
+ * set_option */
+static void doh_ua_config_test(void)
+{
+	struct config_file* cfg;
+	char fname[64];
+	FILE* out;
+	unit_show_func("util/config_file.c", "http-user-agent check");
+	cfg = config_create();
+	unit_assert(cfg);
+	unit_assert(config_set_option(cfg, "http-user-agent:", "ok/1.0"));
+	unit_assert(strcmp(cfg->http_user_agent, "ok/1.0") == 0);
+	/* a tab, and bytes above 0x7f (obs-text), are fine */
+	unit_assert(config_set_option(cfg, "http-user-agent:",
+		"a\tb \xc3\xa9"));
+	unit_assert(config_set_option(cfg, "http-user-agent:", "ok/1.0"));
+	/* refused values keep the old one */
+	unit_assert(!config_set_option(cfg, "http-user-agent:",
+		"ua\r\nX-Injected: 1"));
+	unit_assert(!config_set_option(cfg, "http-user-agent:", "ua\001"));
+	unit_assert(!config_set_option(cfg, "http-user-agent:", "ua\177"));
+	/* RFC 9110 section 5.5: no space or tab at the start or end, an
+	 * HTTP/2 field value with one is malformed (RFC 9113 8.2.1) */
+	unit_assert(!config_set_option(cfg, "http-user-agent:", " ua"));
+	unit_assert(!config_set_option(cfg, "http-user-agent:", "ua "));
+	unit_assert(!config_set_option(cfg, "http-user-agent:", "\tua"));
+	unit_assert(!config_set_option(cfg, "http-user-agent:", "ua\t"));
+	unit_assert(!config_set_option(cfg, "http-user-agent:", " "));
+	unit_assert(cfg->http_user_agent &&
+		strcmp(cfg->http_user_agent, "ok/1.0") == 0);
+	config_delete(cfg);
+
+	/* the config file reader: a backslash keeps a CR in the string */
+	snprintf(fname, sizeof(fname), "/tmp/unbound.unittest.doh.%u",
+		(unsigned)getpid());
+	out = fopen(fname, "w");
+	unit_assert(out);
+	fprintf(out, "server:\n\thttp-user-agent: \"ua\\\rX-Injected: 1\"\n");
+	fclose(out);
+	cfg = config_create();
+	unit_assert(cfg);
+	unit_assert(!config_read(cfg, fname, NULL));
+	config_delete(cfg);
+	out = fopen(fname, "w");
+	unit_assert(out);
+	fprintf(out, "server:\n\thttp-user-agent: \"ua/1.0\"\n");
+	fclose(out);
+	cfg = config_create();
+	unit_assert(cfg);
+	unit_assert(config_read(cfg, fname, NULL));
+	unit_assert(strcmp(cfg->http_user_agent, "ua/1.0") == 0);
+	config_delete(cfg);
+	unlink(fname);
 }
 
 /** DNS-over-HTTPS upstream: Age subtraction over all sections, with
@@ -589,6 +763,178 @@ static void doh_header_test(void)
 	sldns_buffer_free(c.buffer);
 }
 
+#ifndef USE_WINSOCK
+/** an HTTP/1.1 client comm point that reads from a socket pair, with a
+ * small buffer. It closes without a callback on failure (tcp_do_close)
+ * and the responses fed to it end before the body, so the callback is
+ * never called. */
+static struct comm_point*
+h1t_new(struct comm_base* base, sldns_buffer* temp, int doh, int* sv)
+{
+	struct comm_point* c;
+	int sz = 65536;
+	unit_assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	(void)setsockopt(sv[1], SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
+	(void)setsockopt(sv[0], SOL_SOCKET, SO_RCVBUF, &sz, sizeof(sz));
+	fd_set_nonblock(sv[0]);
+	c = comm_point_create_http_out(base, 4096, NULL, NULL, temp);
+	unit_assert(c);
+	c->fd = sv[0];
+	c->tcp_is_reading = 1;
+	c->tcp_do_close = 1;
+	c->http_doh = doh;
+	c->http_doh_age = -1;
+	return c;
+}
+
+/** write the text to the peer socket of the http comm point and let it
+ * read, one read per call, until the socket is empty or it closed */
+static void
+h1t_feed(struct comm_point* c, int* sv, const char* txt, size_t len)
+{
+	unit_assert(write(sv[1], txt, len) == (ssize_t)len);
+	while(c->fd != -1) {
+		int avail = 0;
+		unit_assert(ioctl(sv[0], FIONREAD, &avail) == 0);
+		if(avail == 0)
+			break;
+		comm_point_http_handle_callback(c->fd, UB_EV_READ, c);
+	}
+}
+
+/** close the peer socket and delete the http comm point */
+static void
+h1t_free(struct comm_point* c, int* sv)
+{
+	close(sv[1]);
+	comm_point_delete(c);
+}
+
+/** the start of a HTTP/1.1 response with many headers, more than the
+ * 4096 byte buffer of the comm point, that stops before the body */
+static size_t
+h1t_many(char* buf, size_t len, int nhdr)
+{
+	size_t n = 0;
+	int i;
+	n += snprintf(buf+n, len-n, "HTTP/1.1 200 OK\r\n"
+		"Content-Type: application/dns-message\r\n");
+	for(i=0; i<nhdr; i++)
+		n += snprintf(buf+n, len-n, "X-Filler-%d: "
+			"abcdefghijklmnopqrstuvwxyz\r\n", i);
+	n += snprintf(buf+n, len-n, "Content-Length: 33\r\n\r\n");
+	unit_assert(n < len);
+	return n;
+}
+
+/** HTTP/1.1 client header lines: a read that fills the buffer, and a
+ * long line that arrives one byte at a time */
+static void
+doh_h1_read_test(void)
+{
+	struct comm_base* base = comm_base_create(0);
+	sldns_buffer* temp = sldns_buffer_new(4096);
+	struct comm_point* c;
+	char* buf = malloc(40000);
+	int sv[2], doh;
+	size_t n, i;
+	unit_show_func("util/netevent.c", "comm_point_http_handle_read");
+	unit_assert(base && temp && buf);
+	for(doh=0; doh<2; doh++) {
+		/* 300 headers, about 11 KB, in one write: the first read
+		 * fills the buffer and ends inside a line. For DoH the
+		 * earlier lines are moved out and the rest is read; the
+		 * auth zone http client keeps its behaviour and fails */
+		c = h1t_new(base, temp, doh, sv);
+		n = h1t_many(buf, 40000, 300);
+		unit_assert(n > 3*4096);
+		h1t_feed(c, sv, buf, n);
+		if(doh) {
+			unit_assert(c->fd != -1);
+			unit_assert(c->http_in_headers == 0);
+			unit_assert(c->tcp_byte_count == 33);
+		} else {
+			unit_assert(c->fd == -1);
+		}
+		h1t_free(c, sv);
+
+		/* a single line longer than the buffer still fails */
+		c = h1t_new(base, temp, doh, sv);
+		n = (size_t)snprintf(buf, 40000, "HTTP/1.1 200 OK\r\nX-Long: ");
+		memset(buf+n, 'a', 5000);
+		n += 5000;
+		memcpy(buf+n, "\r\n\r\n", 4);
+		n += 4;
+		h1t_feed(c, sv, buf, n);
+		unit_assert(c->fd == -1);
+		h1t_free(c, sv);
+
+		/* a long line, one byte per read: the scan resumes where
+		 * it stopped, and the line is found when it ends */
+		c = h1t_new(base, temp, doh, sv);
+		n = (size_t)snprintf(buf, 40000, "HTTP/1.1 200 OK\r\n");
+		h1t_feed(c, sv, buf, n);
+		unit_assert(c->fd != -1 && c->http_in_headers == 1);
+		n = (size_t)snprintf(buf, 40000, "X-Long: ");
+		memset(buf+n, 'a', 3000);
+		n += 3000;
+		n += (size_t)snprintf(buf+n, 40000-n, "\r\nContent-Type: "
+			"application/dns-message\r\nContent-Length: 44\r\n\r\n");
+		for(i=0; i<n; i++) {
+			h1t_feed(c, sv, buf+i, 1);
+			unit_assert(c->fd != -1);
+			if(i < 8+3000+1) {
+				/* all bytes of the line so far have been
+				 * scanned once, none of them is the LF */
+				unit_assert(c->http_scanned == i+1);
+			}
+		}
+		unit_assert(c->http_in_headers == 0);
+		unit_assert(c->tcp_byte_count == 44);
+		h1t_free(c, sv);
+	}
+	free(buf);
+	sldns_buffer_free(temp);
+	comm_base_delete(base);
+}
+#endif /* !USE_WINSOCK */
+
+/** the wait list: removal from any place, in O(1) */
+static void
+doh_wait_list_test(void)
+{
+	struct outside_network outnet;
+	struct doh_query d[3];
+	unit_show_func("services/outside_network.c", "doh wait list");
+	memset(&outnet, 0, sizeof(outnet));
+	memset(d, 0, sizeof(d));
+	outnet.num_tcp = 1;
+	doh_test_wait_add(&outnet, &d[0]);
+	doh_test_wait_add(&outnet, &d[1]);
+	doh_test_wait_add(&outnet, &d[2]);
+	unit_assert(outnet.doh_wait_first == &d[0] &&
+		outnet.doh_wait_last == &d[2]);
+	unit_assert(d[1].wait_prev == &d[0] && d[2].wait_prev == &d[1]);
+	/* the middle one */
+	doh_test_wait_remove(&outnet, &d[1]);
+	unit_assert(!d[1].on_wait_list && !d[1].wait_prev && !d[1].wait_next);
+	unit_assert(d[0].wait_next == &d[2] && d[2].wait_prev == &d[0]);
+	/* not on the list: nothing changes */
+	doh_test_wait_remove(&outnet, &d[1]);
+	unit_assert(outnet.doh_wait_first == &d[0] &&
+		outnet.doh_wait_last == &d[2]);
+	/* the last, then the first */
+	doh_test_wait_remove(&outnet, &d[2]);
+	unit_assert(outnet.doh_wait_last == &d[0] && !d[0].wait_next);
+	doh_test_wait_add(&outnet, &d[1]);
+	doh_test_wait_remove(&outnet, &d[0]);
+	unit_assert(outnet.doh_wait_first == &d[1] &&
+		outnet.doh_wait_last == &d[1] && !d[1].wait_prev);
+	doh_test_wait_remove(&outnet, &d[1]);
+	unit_assert(outnet.doh_wait_first == NULL &&
+		outnet.doh_wait_last == NULL);
+}
+
 #ifdef USE_DOH_UPSTREAM_H2
 /*
  * DNS-over-HTTPS upstream over HTTP/2: the client protocol layer of
@@ -718,16 +1064,22 @@ static void
 h2t_srv_new(struct h2t_srv* srv)
 {
 	nghttp2_session_callbacks* cbs;
+	nghttp2_option* opt;
 	memset(srv, 0, sizeof(*srv));
 	unit_assert(nghttp2_session_callbacks_new(&cbs) == 0);
+	unit_assert(nghttp2_option_new(&opt) == 0);
+	/* a hostile server may send a larger header block than the
+	 * nghttp2 default of 64 KiB */
+	nghttp2_option_set_max_send_header_block_length(opt, 262144);
 	nghttp2_session_callbacks_set_on_header_callback(cbs,
 		h2t_srv_on_header);
 	nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cbs,
 		h2t_srv_on_data);
 	nghttp2_session_callbacks_set_on_frame_recv_callback(cbs,
 		h2t_srv_on_frame);
-	unit_assert(nghttp2_session_server_new(&srv->s, cbs, srv) == 0);
+	unit_assert(nghttp2_session_server_new2(&srv->s, cbs, srv, opt) == 0);
 	nghttp2_session_callbacks_del(cbs);
+	nghttp2_option_del(opt);
 	unit_assert(nghttp2_submit_settings(srv->s, NGHTTP2_FLAG_NONE, NULL,
 		0) == 0);
 }
@@ -1481,8 +1833,11 @@ doh_h2_preface_test(struct outside_network* outnet)
 }
 
 /** GOAWAY while requests wait in nghttp2 for a stream slot (server
- * MAX_CONCURRENT_STREAMS 1): they go to another connection at once,
- * without using up their requeue, and nothing of them is sent */
+ * MAX_CONCURRENT_STREAMS 1; doh_dispatch attaches no more than that,
+ * but the limit can drop after the attach): they go to another
+ * connection at once, without using up their one resend after
+ * REFUSED_STREAM (each attach still counts toward DOH_H2_MAX_TRIES,
+ * see doh_h2_requeue_cap_test), and nothing of them is sent */
 static void
 doh_h2_goaway_held_test(struct outside_network* outnet)
 {
@@ -1507,7 +1862,7 @@ doh_h2_goaway_held_test(struct outside_network* outnet)
 	h2t_exchange(hc, &srv);
 	unit_assert(doh_h2_test_attach(hc, &q1.doh));
 	unit_assert(doh_h2_test_attach(hc, &q2.doh));
-	/* q3 was sent again once already; a move does not count */
+	/* q3 was sent again once already; a move does not use that up */
 	q3.doh.h2_requeued = 1;
 	unit_assert(doh_h2_test_attach(hc, &q3.doh));
 	h2t_exchange(hc, &srv);
@@ -1542,7 +1897,8 @@ doh_h2_goaway_held_test(struct outside_network* outnet)
 	/* as in the pump, a write runs before the drain: GOAWAY and the
 	 * end of the held stream arrive together, the write takes the
 	 * queued request and nghttp2 refuses it locally. It never left:
-	 * sent again, also when it was sent again once already */
+	 * sent again, also when it was sent again once already (it is
+	 * on its first of DOH_H2_MAX_TRIES connections) */
 	h2t_q_free(&q1); h2t_q_free(&q2);
 	h2t_q_init(&q1, outnet, "one.example.", "dns8.example");
 	h2t_q_init(&q2, outnet, "two.example.", "dns8.example");
@@ -1673,6 +2029,1025 @@ doh_h2_body_test(struct outside_network* outnet)
 	h2t_q_free(&q1); h2t_q_free(&q2); h2t_q_free(&q3);
 }
 
+/** nghttp2 does not clear the user data of a stream (as nghttp2 before
+ * 1.33.0 for a request that waits in its queue): nghttp2 still holds the
+ * query after the detach, so the connection dies before nghttp2 runs
+ * again, and the stream gets no callback with the query */
+static void
+doh_h2_user_data_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1, q2;
+	struct doh_h2_conn* hc;
+	uint8_t a[300];
+	size_t len;
+	int32_t id;
+	unit_show_func("services/outside_network.c", "doh_h2 stream user data");
+	h2t_q_init(&q1, outnet, "one.example.", "dns10.example");
+	h2t_q_init(&q2, outnet, "two.example.", "dns10.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_attach(hc, &q1.doh));
+	unit_assert(doh_h2_test_attach(hc, &q2.doh));
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 2 && q1.doh.h2_sent && q2.doh.h2_sent);
+	id = q1.doh.stream_id;
+	/* an id that nghttp2 has no record of: it refuses to set the user
+	 * data, and stream 1 keeps &q1.doh */
+	q1.doh.stream_id = 101;
+	doh_h2_test_cancel(&q1.doh);
+	unit_assert(q1.doh.h2 == NULL && q1.doh.stream_id == 0);
+	unit_assert(hc->state == doh_h2_dead && !hc->in_tree);
+	h2t_done(outnet, &q2, NETEVENT_CLOSED, 0);
+	/* the server answers the stream: nothing reaches the client, the
+	 * freed query would not be used */
+	len = h2t_answer(&q1, a);
+	h2t_respond(&srv, id, "200", "application/dns-message", NULL, NULL,
+		a, len, 0);
+	h2t_exchange(hc, &srv);
+	unit_assert(!q1.doh.on_done_list && q1.doh.http_status == 0);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1); h2t_q_free(&q2);
+}
+
+/** the deadline frees a query whose HEADERS still wait in the nghttp2
+ * queue (beyond the server's MAX_CONCURRENT_STREAMS 1); when the
+ * server answers the first stream, the slot frees and nghttp2 must not
+ * use the freed query for the queued request (h2recv-1 with nghttp2
+ * before 1.33.0) */
+static void
+doh_h2_queued_free_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1, q2;
+	struct doh_query* d;
+	struct doh_h2_conn* hc;
+	uint8_t a[300];
+	size_t len;
+	nghttp2_settings_entry iv[1] = {{
+		NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 1}};
+	unit_show_func("services/outside_network.c", "doh_h2 queued free");
+	h2t_q_init(&q1, outnet, "one.example.", "dns12.example");
+	h2t_q_init(&q2, outnet, "two.example.", "dns12.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	unit_assert(nghttp2_submit_settings(srv.s, NGHTTP2_FLAG_NONE, iv, 1)
+		== 0);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_attach(hc, &q1.doh));
+	d = h2t_heap_attach(hc, &q2);
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 1 && q1.doh.h2_sent);
+	unit_assert(d->stream_id == 3 && !d->h2_sent);
+	d->sq = NULL;
+	doh_timer_cb(d); /* frees d */
+	/* the server answers stream 1 */
+	len = h2t_answer(&q1, a);
+	h2t_respond(&srv, 1, "200", "application/dns-message", NULL, NULL,
+		a, len, 0);
+	h2t_exchange(hc, &srv);
+	h2t_done(outnet, &q1, NETEVENT_NOERROR, 0);
+	h2t_check_answer(&q1);
+	/* the cancelled request never went out, the connection stays */
+	unit_assert(srv.nreq == 1 && !srv.req[1]);
+	unit_assert(hc->state == doh_h2_open && hc->num_queries == 0);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1); h2t_q_free(&q2);
+}
+
+/** a response header list above DOH_H2_MAX_HEADER_LIST resets the
+ * stream; the query fails, the connection stays. With
+ * nghttp2_option_set_max_settings, too many SETTINGS entries end the
+ * session */
+static void
+doh_h2_header_limits_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1, q2, q3;
+	struct doh_h2_conn* hc;
+	nghttp2_nv nv[24];
+	char pad[4000];
+	uint8_t a[300];
+	size_t len, n;
+	int32_t id;
+	unit_show_func("services/outside_network.c", "doh_h2 header limits");
+	h2t_q_init(&q1, outnet, "one.example.", "dns11.example");
+	h2t_q_init(&q2, outnet, "two.example.", "dns11.example");
+	h2t_q_init(&q3, outnet, "three.example.", "dns11.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_attach(hc, &q1.doh));
+	unit_assert(doh_h2_test_attach(hc, &q2.doh));
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 2);
+	/* 20 fields of 4000 bytes, about 80 KiB, in one block */
+	memset(pad, 'a', sizeof(pad));
+	nv[0].name = (uint8_t*)":status";
+	nv[0].namelen = 7;
+	nv[0].value = (uint8_t*)"200";
+	nv[0].valuelen = 3;
+	nv[0].flags = NGHTTP2_NV_FLAG_NONE;
+	for(n = 1; n <= 20; n++) {
+		nv[n].name = (uint8_t*)"x-pad";
+		nv[n].namelen = 5;
+		nv[n].value = (uint8_t*)pad;
+		nv[n].valuelen = sizeof(pad);
+		nv[n].flags = NGHTTP2_NV_FLAG_NO_INDEX;
+	}
+	id = q1.doh.stream_id;
+	unit_assert(nghttp2_submit_headers(srv.s, NGHTTP2_FLAG_END_STREAM,
+		id, NULL, nv, 21, NULL) >= 0);
+	/* a small response on the other stream is fine */
+	len = h2t_answer(&q2, a);
+	h2t_respond(&srv, q2.doh.stream_id, "200", "application/dns-message",
+		NULL, NULL, a, len, 0);
+	h2t_exchange(hc, &srv);
+	h2t_done(outnet, &q1, NETEVENT_CLOSED, 0);
+	h2t_done(outnet, &q2, NETEVENT_NOERROR, 0);
+	h2t_check_answer(&q2);
+	unit_assert(srv.nrst >= 1 && srv.rst_id == id);
+	unit_assert(hc->state == doh_h2_open && hc->num_queries == 0);
+#if defined(HAVE_DECL_NGHTTP2_OPTION_SET_MAX_SETTINGS) && \
+	HAVE_DECL_NGHTTP2_OPTION_SET_MAX_SETTINGS
+	{
+		/* one entry more than the 32 the client allows */
+		nghttp2_settings_entry iv[33];
+		for(n = 0; n < 33; n++) {
+			iv[n].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
+			iv[n].value = 4096;
+		}
+		unit_assert(doh_h2_test_attach(hc, &q3.doh));
+		h2t_to_srv(hc, &srv);
+		unit_assert(nghttp2_submit_settings(srv.s, NGHTTP2_FLAG_NONE,
+			iv, 33) == 0);
+		h2t_exchange(hc, &srv);
+		/* the GOAWAY went out, the session ended */
+		(void)doh_h2_test_recv(hc, a, 0);
+		unit_assert(hc->state == doh_h2_dead);
+		h2t_done(outnet, &q3, NETEVENT_CLOSED, 0);
+	}
+#endif
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1); h2t_q_free(&q2); h2t_q_free(&q3);
+}
+
+/** a server that stops reading: requests cancelled before they leave
+ * stay in the nghttp2 queue. The nghttp2 memory of a connection has a
+ * cap; at the cap the connection dies, its memory is freed */
+static void
+doh_h2_mem_cap_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q;
+	struct doh_h2_conn* hc;
+	int i;
+	unit_show_func("services/outside_network.c", "doh_h2 memory cap");
+	h2t_q_init(&q, outnet, "one.example.", "dns13.example");
+	hc = doh_h2_test_conn_new(outnet, &q.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	/* from here on nothing moves to the server */
+	for(i=0; i<100000 && hc->state != doh_h2_dead; i++) {
+		unit_assert(doh_h2_test_attach(hc, &q.doh));
+		if(q.doh.h2)
+			doh_h2_test_cancel(&q.doh);
+		/* DOH_H2_MEM_MAX */
+		unit_assert(hc->mem <= 1024*1024);
+		if(q.doh.on_done_list)
+			h2t_done(outnet, &q, q.doh.done_error,
+				q.doh.done_requeue);
+	}
+	unit_assert(hc->state == doh_h2_dead && i < 100000);
+	unit_assert(hc->num_queries == 0 && !hc->in_tree);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q);
+}
+
+/** a server that sends MAX_CONCURRENT_STREAMS 0 and GOAWAY(0) on every
+ * connection, before it reads a request: the request never leaves, it
+ * goes to a new connection, but not without end */
+static void
+doh_h2_requeue_cap_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q;
+	struct doh_h2_conn* hc;
+	const uint8_t* d;
+	nghttp2_ssize m;
+	int round;
+	nghttp2_settings_entry iv[1] = {{
+		NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 0}};
+	unit_show_func("services/outside_network.c", "doh_h2 requeue cap");
+	h2t_q_init(&q, outnet, "one.example.", "dns14.example");
+	for(round = 0; round < 3; round++) {
+		hc = doh_h2_test_conn_new(outnet, &q.sq);
+		unit_assert(hc);
+		unit_assert(doh_h2_test_attach(hc, &q.doh));
+		unit_assert(doh_h2_test_open(hc));
+		unit_assert(q.doh.stream_id == 1 && !q.doh.h2_sent);
+		h2t_srv_new(&srv);
+		unit_assert(nghttp2_submit_settings(srv.s, NGHTTP2_FLAG_NONE,
+			iv, 1) == 0);
+		unit_assert(nghttp2_submit_goaway(srv.s, NGHTTP2_FLAG_NONE, 0,
+			NGHTTP2_NO_ERROR, NULL, 0) == 0);
+		while((m = nghttp2_session_mem_send2(srv.s, &d)) > 0)
+			(void)doh_h2_test_recv(hc, d, (size_t)m);
+		unit_assert(m == 0);
+		unit_assert(hc->state == doh_h2_dead && hc->num_queries == 0);
+		/* sent again twice; the third time the query fails */
+		if(round < 2)
+			h2t_done(outnet, &q, NETEVENT_NOERROR, 1);
+		else	h2t_done(outnet, &q, NETEVENT_CLOSED, 0);
+		unit_assert(!q.doh.h2_sent && !q.doh.h2_requeued);
+		unit_assert(outnet->doh_done_first == NULL);
+		nghttp2_session_del(srv.s);
+		doh_h2_test_conn_free(hc);
+		unit_assert(outnet->doh_h2_all == NULL);
+	}
+	h2t_q_free(&q);
+}
+
+/** the response buffer is made when the response body arrives, sized
+ * to it, up to 65535 bytes; an attached query holds none */
+static void
+doh_h2_resp_alloc_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1, q2, q3, q4;
+	struct doh_h2_conn* hc;
+	static uint8_t big[65536];
+	uint8_t a[300];
+	size_t l;
+	nghttp2_nv nv[2] = {{(uint8_t*)":status", (uint8_t*)"200", 7, 3,
+		NGHTTP2_NV_FLAG_NONE}, {(uint8_t*)"content-type",
+		(uint8_t*)"application/dns-message", 12, 23,
+		NGHTTP2_NV_FLAG_NONE}};
+	unit_show_func("services/outside_network.c", "doh_h2 response buffer");
+	h2t_q_init(&q1, outnet, "one.example.", "dns15.example");
+	h2t_q_init(&q2, outnet, "two.example.", "dns15.example");
+	h2t_q_init(&q3, outnet, "three.example.", "dns15.example");
+	h2t_q_init(&q4, outnet, "four.example.", "dns15.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_attach(hc, &q1.doh));
+	unit_assert(doh_h2_test_attach(hc, &q2.doh));
+	unit_assert(doh_h2_test_open(hc));
+	unit_assert(doh_h2_test_attach(hc, &q3.doh));
+	unit_assert(doh_h2_test_attach(hc, &q4.doh));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 4);
+	unit_assert(!q1.doh.resp && !q2.doh.resp && !q3.doh.resp &&
+		!q4.doh.resp);
+	/* a 200 without a body: no buffer, the length check fails it */
+	unit_assert(nghttp2_submit_headers(srv.s, NGHTTP2_FLAG_END_STREAM,
+		q1.doh.stream_id, NULL, nv, 2, NULL) >= 0);
+	h2t_exchange(hc, &srv);
+	h2t_done(outnet, &q1, NETEVENT_NOERROR, 0);
+	unit_assert(q1.doh.resp == NULL && q1.doh.h2_end);
+	/* a small answer takes a small buffer */
+	l = h2t_answer(&q2, a);
+	h2t_respond(&srv, q2.doh.stream_id, "200", "application/dns-message",
+		NULL, NULL, a, l, 0);
+	h2t_exchange(hc, &srv);
+	h2t_done(outnet, &q2, NETEVENT_NOERROR, 0);
+	h2t_check_answer(&q2);
+	unit_assert(sldns_buffer_capacity(q2.doh.resp) < 65535);
+	/* 65535 bytes fit, 65536 do not */
+	memset(big, 0x55, sizeof(big));
+	h2t_respond(&srv, q3.doh.stream_id, "200", "application/dns-message",
+		NULL, NULL, big, 65535, 0);
+	h2t_respond(&srv, q4.doh.stream_id, "200", "application/dns-message",
+		NULL, NULL, big, 65536, 0);
+	h2t_exchange(hc, &srv);
+	h2t_done(outnet, &q3, NETEVENT_NOERROR, 0);
+	unit_assert(!q3.doh.resp_overflow &&
+		sldns_buffer_limit(q3.doh.resp) == 65535 &&
+		memcmp(sldns_buffer_begin(q3.doh.resp), big, 65535) == 0);
+	h2t_done(outnet, &q4, NETEVENT_CLOSED, 0);
+	unit_assert(q4.doh.resp_overflow);
+	unit_assert(hc->state == doh_h2_open && hc->num_queries == 0);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1); h2t_q_free(&q2); h2t_q_free(&q3); h2t_q_free(&q4);
+}
+
+/** at most min(the server's MAX_CONCURRENT_STREAMS, 100) queries are
+ * attached to a connection; room again wakes the waiting queries */
+static void
+doh_h2_stream_cap_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1, qw;
+	struct h2t_q* qs;
+	struct doh_h2_conn* hc;
+	uint8_t a[300];
+	size_t l;
+	int i;
+	nghttp2_settings_entry iv[1] = {{
+		NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 1}};
+	unit_show_func("services/outside_network.c", "doh_h2 stream cap");
+	/* the server allows one stream */
+	h2t_q_init(&q1, outnet, "one.example.", "dns16.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	unit_assert(nghttp2_submit_settings(srv.s, NGHTTP2_FLAG_NONE, iv, 1)
+		== 0);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_has_room(hc));
+	unit_assert(doh_h2_test_attach(hc, &q1.doh));
+	unit_assert(!doh_h2_test_has_room(hc));
+	/* a query waits; the end of the stream wakes it */
+	outnet->doh_start_timer = comm_timer_create(outnet->base,
+		doh_start_timer_cb, outnet);
+	unit_assert(outnet->doh_start_timer);
+	h2t_q_init(&qw, outnet, "wait.example.", "dns16.example");
+	doh_h2_test_wait_add(hc, &qw.doh);
+	h2t_exchange(hc, &srv);
+	unit_assert(!comm_timer_is_set(outnet->doh_start_timer));
+	l = h2t_answer(&q1, a);
+	h2t_respond(&srv, 1, "200", "application/dns-message", NULL, NULL,
+		a, l, 0);
+	h2t_exchange(hc, &srv);
+	h2t_done(outnet, &q1, NETEVENT_NOERROR, 0);
+	h2t_check_answer(&q1);
+	unit_assert(doh_h2_test_has_room(hc));
+	unit_assert(comm_timer_is_set(outnet->doh_start_timer));
+	doh_test_wait_remove(outnet, &qw.doh);
+	comm_timer_delete(outnet->doh_start_timer);
+	outnet->doh_start_timer = NULL;
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1);
+
+	/* the server allows none: no room, also without queries */
+	iv[0].value = 0;
+	h2t_q_init(&q1, outnet, "one.example.", "dns16.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	unit_assert(doh_h2_test_has_room(hc));
+	h2t_srv_new(&srv);
+	unit_assert(nghttp2_submit_settings(srv.s, NGHTTP2_FLAG_NONE, iv, 1)
+		== 0);
+	h2t_exchange(hc, &srv);
+	unit_assert(!doh_h2_test_has_room(hc) && hc->num_queries == 0);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+
+	/* the server allows any number: 100 */
+	qs = (struct h2t_q*)calloc(101, sizeof(*qs));
+	unit_assert(qs);
+	h2t_q_init(&qs[0], outnet, "q.example.", "dns16.example");
+	hc = doh_h2_test_conn_new(outnet, &qs[0].sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	for(i=0; i<100; i++) {
+		if(i > 0)
+			h2t_q_init(&qs[i], outnet, "q.example.",
+				"dns16.example");
+		unit_assert(doh_h2_test_has_room(hc));
+		unit_assert(doh_h2_test_attach(hc, &qs[i].doh));
+	}
+	unit_assert(!doh_h2_test_has_room(hc) && hc->num_queries == 100);
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 100);
+	/* all 100 in flight are well below the nghttp2 memory cap */
+	unit_assert(hc->mem < 512*1024);
+	for(i=0; i<100; i++)
+		doh_h2_test_cancel(&qs[i].doh);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_has_room(hc) && hc->num_queries == 0);
+	unit_assert(hc->state == doh_h2_open && srv.nrst == 100);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	for(i=0; i<100; i++)
+		h2t_q_free(&qs[i]);
+	free(qs);
+}
+
+/** output that is not written: the write timer runs, other frames from
+ * the server do not stop it; when it fires the connection dies */
+static void
+doh_h2_write_stall_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1;
+	struct doh_h2_conn* hc;
+	uint8_t a[1];
+	unit_show_func("services/outside_network.c", "doh_h2 write stall");
+	h2t_q_init(&q1, outnet, "one.example.", "dns17.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_attach(hc, &q1.doh));
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 1);
+	unit_assert(!comm_timer_is_set(hc->write_timer));
+	/* the socket takes no more: output is left in the buffer. A test
+	 * connection has no SSL, nothing writes it */
+	hc->out_len = 10;
+	hc->out_off = 2;
+	unit_assert(doh_h2_test_recv(hc, a, 0));
+	unit_assert(comm_timer_is_set(hc->write_timer));
+	/* the server sends a frame; the timer runs on */
+	unit_assert(nghttp2_submit_ping(srv.s, NGHTTP2_FLAG_NONE, NULL) == 0);
+	h2t_from_srv(hc, &srv);
+	unit_assert(comm_timer_is_set(hc->write_timer));
+	/* all written: it stops */
+	hc->out_off = hc->out_len;
+	unit_assert(doh_h2_test_recv(hc, a, 0));
+	unit_assert(!comm_timer_is_set(hc->write_timer));
+	hc->out_off = 2;
+	unit_assert(doh_h2_test_recv(hc, a, 0));
+	unit_assert(comm_timer_is_set(hc->write_timer));
+	doh_h2_write_timer_cb(hc);
+	unit_assert(hc->state == doh_h2_dead && !hc->in_tree);
+	unit_assert(!comm_timer_is_set(hc->write_timer));
+	h2t_done(outnet, &q1, NETEVENT_TIMEOUT, 0);
+	unit_assert(outnet->doh_done_first == NULL);
+	hc->out_len = hc->out_off = 0;
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1);
+}
+
+/** cycles in doh_h2_soak_test */
+#define H2T_SOAK 3000
+
+/** many answered and some cancelled streams on one connection with a
+ * server that reads: the nghttp2 memory of the connection stays flat,
+ * far from DOH_H2_MEM_MAX. Fewer than 1000 cancels: the nghttp2 server
+ * ends a session after a burst of 1000 RST_STREAM (rapid reset) */
+static void
+doh_h2_soak_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q;
+	struct doh_h2_conn* hc;
+	struct h2t_src b;
+	nghttp2_data_provider2 prd;
+	nghttp2_nv nv[2] = {{(uint8_t*)":status", (uint8_t*)"200", 7, 3,
+		NGHTTP2_NV_FLAG_NONE}, {(uint8_t*)"content-type",
+		(uint8_t*)"application/dns-message", 12, 23,
+		NGHTTP2_NV_FLAG_NONE}};
+	uint8_t a[300];
+	size_t l, m100 = 0;
+	int i;
+	unit_show_func("services/outside_network.c", "doh_h2 memory soak");
+	h2t_q_init(&q, outnet, "one.example.", "dns18.example");
+	hc = doh_h2_test_conn_new(outnet, &q.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	l = h2t_answer(&q, a);
+	for(i=0; i<H2T_SOAK; i++) {
+		unit_assert(doh_h2_test_attach(hc, &q.doh));
+		h2t_exchange(hc, &srv);
+		unit_assert(q.doh.h2_sent);
+		if(i%8 != 3 || i >= 7200) {
+			/* answered */
+			b.p = a; b.len = l; b.off = 0; b.trailer = 0;
+			memset(&prd, 0, sizeof(prd));
+			prd.source.ptr = &b;
+			prd.read_callback = h2t_srv_read;
+			unit_assert(nghttp2_submit_response2(srv.s,
+				q.doh.stream_id, nv, 2, &prd) == 0);
+			h2t_exchange(hc, &srv);
+			h2t_done(outnet, &q, NETEVENT_NOERROR, 0);
+		} else {
+			/* sent, then cancelled; the server reads the RST */
+			doh_h2_test_cancel(&q.doh);
+			h2t_exchange(hc, &srv);
+		}
+		q.doh.h2_tries = 0;
+		if(i == 100)
+			m100 = hc->mem;
+	}
+	h2t_check_answer(&q);
+	unit_assert(hc->state == doh_h2_open && hc->num_queries == 0);
+	unit_assert(hc->mem <= m100 + 4096 && hc->mem < 128*1024);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q);
+}
+
+/** all slots in use and queries wait: an idle connection is closed to
+ * free its slot, but not when a waiting query is for that connection */
+static void
+doh_h2_idle_waiter_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1, qw, qo;
+	struct doh_h2_conn* hc;
+	uint8_t a[1];
+	unit_show_func("services/outside_network.c", "doh_h2 idle with waiters");
+	h2t_q_init(&q1, outnet, "one.example.", "dns19.example");
+	h2t_q_init(&qw, outnet, "wait.example.", "dns19.example");
+	h2t_q_init(&qo, outnet, "other.example.", "dns20.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	outnet->num_tcp = 1;
+	outnet->doh_num_active = 1;
+	/* the waiter is for this connection: it stays */
+	doh_h2_test_wait_add(hc, &qw.doh);
+	unit_assert(doh_h2_test_recv(hc, a, 0));
+	unit_assert(hc->state == doh_h2_open && hc->in_tree);
+	doh_test_wait_remove(outnet, &qw.doh);
+	/* the waiter is for another server: it closes */
+	doh_test_wait_add(outnet, &qo.doh);
+	(void)doh_h2_test_recv(hc, a, 0);
+	unit_assert(hc->state == doh_h2_dead && !hc->in_tree);
+	doh_test_wait_remove(outnet, &qo.doh);
+	outnet->num_tcp = 0;
+	outnet->doh_num_active = 0;
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1);
+}
+
+/** queries that wait for a stream on a full pooled connection wait on
+ * the list of that connection, not on the outnet wait list: they do not
+ * hold back queries that need a free slot. The end of a stream, or a
+ * later SETTINGS that raises MAX_CONCURRENT_STREAMS, starts them, in
+ * order; when the connection leaves the pool they go to the front of
+ * the outnet wait list */
+static void
+doh_h2_wait_split_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1, qw, qw2, qw3;
+	struct doh_h2_conn* hc;
+	uint8_t a[300];
+	size_t l;
+	nghttp2_settings_entry iv[1] = {{
+		NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 1}};
+	unit_show_func("services/outside_network.c", "doh_h2 stream waiters");
+	outnet->doh_start_timer = comm_timer_create(outnet->base,
+		doh_start_timer_cb, outnet);
+	unit_assert(outnet->doh_start_timer);
+	h2t_q_init(&q1, outnet, "one.example.", "dns21.example");
+	h2t_q_init(&qw, outnet, "wait.example.", "dns21.example");
+	h2t_q_init(&qw2, outnet, "wait2.example.", "dns21.example");
+	h2t_q_init(&qw3, outnet, "wait3.example.", "dns21.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	unit_assert(nghttp2_submit_settings(srv.s, NGHTTP2_FLAG_NONE, iv, 1)
+		== 0);
+	h2t_exchange(hc, &srv);
+	/* the connection holds one of two slots, one slot is free */
+	outnet->num_tcp = 2;
+	outnet->doh_num_active = 1;
+	unit_assert(doh_h2_test_dispatch(&q1.doh) && q1.doh.h2 == hc);
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 1);
+	/* the server allows one stream: the others wait on the connection;
+	 * the outnet wait list stays empty, so a query for another server
+	 * still takes the free slot (slot && !doh_wait_first) */
+	unit_assert(doh_h2_test_dispatch(&qw.doh));
+	unit_assert(doh_h2_test_dispatch(&qw2.doh));
+	unit_assert(qw.doh.on_wait_list && qw2.doh.on_wait_list);
+	unit_assert(outnet->doh_wait_first == NULL);
+	unit_assert(qw.doh.wait_h2 == hc && qw2.doh.wait_h2 == hc);
+	unit_assert(hc->w_first == &qw.doh && hc->w_last == &qw2.doh);
+	h2t_exchange(hc, &srv);
+	unit_assert(!comm_timer_is_set(outnet->doh_start_timer));
+	/* the stream ends: the first waiter attaches at the start run, the
+	 * second one waits on */
+	l = h2t_answer(&q1, a);
+	h2t_respond(&srv, q1.doh.stream_id, "200", "application/dns-message",
+		NULL, NULL, a, l, 0);
+	h2t_exchange(hc, &srv);
+	h2t_done(outnet, &q1, NETEVENT_NOERROR, 0);
+	h2t_check_answer(&q1);
+	unit_assert(comm_timer_is_set(outnet->doh_start_timer));
+	doh_start_timer_cb(outnet);
+	comm_timer_disable(outnet->doh_start_timer);
+	unit_assert(qw.doh.h2 == hc && !qw.doh.on_wait_list);
+	unit_assert(qw2.doh.on_wait_list && hc->w_first == &qw2.doh);
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 2);
+	unit_assert(!comm_timer_is_set(outnet->doh_start_timer));
+	/* a later SETTINGS raises the limit: the waiter attaches */
+	iv[0].value = 3;
+	unit_assert(nghttp2_submit_settings(srv.s, NGHTTP2_FLAG_NONE, iv, 1)
+		== 0);
+	h2t_exchange(hc, &srv);
+	unit_assert(comm_timer_is_set(outnet->doh_start_timer));
+	doh_start_timer_cb(outnet);
+	comm_timer_disable(outnet->doh_start_timer);
+	unit_assert(qw2.doh.h2 == hc && hc->w_first == NULL);
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 3);
+	/* a new query does not go ahead of one that waits: with room, it
+	 * waits behind it */
+	iv[0].value = 2;
+	unit_assert(nghttp2_submit_settings(srv.s, NGHTTP2_FLAG_NONE, iv, 1)
+		== 0);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_dispatch(&qw3.doh));
+	unit_assert(qw3.doh.on_wait_list && hc->w_first == &qw3.doh);
+	/* the connection leaves the pool: its waiter goes to the front of
+	 * the outnet wait list, and a start run comes */
+	unit_assert(doh_h2_test_dispatch(&q1.doh));
+	unit_assert(q1.doh.wait_h2 == hc && hc->w_last == &q1.doh);
+	doh_h2_test_pool_remove(hc);
+	unit_assert(hc->w_first == NULL && !hc->in_tree);
+	unit_assert(outnet->doh_wait_first == &qw3.doh &&
+		outnet->doh_wait_last == &q1.doh);
+	unit_assert(qw3.doh.on_wait_list && qw3.doh.wait_h2 == NULL);
+	unit_assert(comm_timer_is_set(outnet->doh_start_timer));
+	comm_timer_disable(outnet->doh_start_timer);
+	doh_test_wait_remove(outnet, &qw3.doh);
+	doh_test_wait_remove(outnet, &q1.doh);
+	unit_assert(outnet->doh_wait_first == NULL &&
+		outnet->doh_wait_last == NULL);
+	doh_h2_test_cancel(&qw.doh);
+	doh_h2_test_cancel(&qw2.doh);
+	unit_assert(hc->state == doh_h2_dead);
+	outnet->num_tcp = 0;
+	outnet->doh_num_active = 0;
+	unit_assert(outnet->doh_done_first == NULL);
+	comm_timer_delete(outnet->doh_start_timer);
+	outnet->doh_start_timer = NULL;
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1); h2t_q_free(&qw); h2t_q_free(&qw2);
+	h2t_q_free(&qw3);
+}
+
+/** body source that sends all its data, but without END_STREAM */
+static nghttp2_ssize
+h2t_hold_read(nghttp2_session* ATTR_UNUSED(s), int32_t ATTR_UNUSED(id),
+	uint8_t* buf, size_t length, uint32_t* flags,
+	nghttp2_data_source* source, void* ATTR_UNUSED(arg))
+{
+	struct h2t_src* b = (struct h2t_src*)source->ptr;
+	size_t n = b->len - b->off;
+	if(n > length)
+		n = length;
+	memcpy(buf, b->p + b->off, n);
+	b->off += n;
+	if(b->off == b->len)
+		*flags |= NGHTTP2_DATA_FLAG_EOF |
+			NGHTTP2_DATA_FLAG_NO_END_STREAM;
+	return (nghttp2_ssize)n;
+}
+
+/** the response buffers of the queries on one connection are bounded:
+ * a server that sends large bodies on every stream and never ends them
+ * makes the queries over the budget fail, not hold 64 KiB each */
+static void
+doh_h2_resp_budget_test(struct outside_network* outnet)
+{
+#define H2T_NB 24
+	struct h2t_srv srv;
+	struct h2t_q* qs;
+	struct h2t_src* src;
+	struct doh_h2_conn* hc;
+	static uint8_t big[40000];
+	nghttp2_data_provider2 prd;
+	nghttp2_nv nv[2] = {{(uint8_t*)":status", (uint8_t*)"200", 7, 3,
+		NGHTTP2_NV_FLAG_NONE}, {(uint8_t*)"content-type",
+		(uint8_t*)"application/dns-message", 12, 23,
+		NGHTTP2_NV_FLAG_NONE}};
+	int i, failed = 0, held = 0;
+	unit_show_func("services/outside_network.c",
+		"doh_h2 response buffer budget");
+	qs = (struct h2t_q*)calloc(H2T_NB, sizeof(*qs));
+	src = (struct h2t_src*)calloc(H2T_NB, sizeof(*src));
+	unit_assert(qs && src);
+	memset(big, 0x33, sizeof(big));
+	h2t_q_init(&qs[0], outnet, "q.example.", "dns22.example");
+	hc = doh_h2_test_conn_new(outnet, &qs[0].sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	for(i=0; i<H2T_NB; i++) {
+		if(i > 0)
+			h2t_q_init(&qs[i], outnet, "q.example.",
+				"dns22.example");
+		unit_assert(doh_h2_test_attach(hc, &qs[i].doh));
+	}
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == H2T_NB);
+	/* 40000 bytes on every stream, never ended: a buffer of 65535 */
+	for(i=0; i<H2T_NB; i++) {
+		src[i].p = big;
+		src[i].len = sizeof(big);
+		prd.source.ptr = &src[i];
+		prd.read_callback = h2t_hold_read;
+		unit_assert(nghttp2_submit_response2(srv.s,
+			qs[i].doh.stream_id, nv, 2, &prd) == 0);
+	}
+	h2t_exchange(hc, &srv);
+	unit_assert(hc->state == doh_h2_open);
+	unit_assert(hc->resp_mem <= 1024*1024);
+	for(i=0; i<H2T_NB; i++) {
+		if(qs[i].doh.on_done_list) {
+			h2t_done(outnet, &qs[i], NETEVENT_CLOSED, 0);
+			unit_assert(qs[i].doh.resp_overflow);
+			failed++;
+		} else {
+			unit_assert(qs[i].doh.h2 == hc && qs[i].doh.resp &&
+				sldns_buffer_position(qs[i].doh.resp) ==
+				sizeof(big));
+			held++;
+		}
+	}
+	/* 16 buffers of 65535 fit in 1 MiB, the rest fail */
+	unit_assert(held == 16 && failed == H2T_NB - 16);
+	unit_assert(srv.nrst == failed);
+	for(i=0; i<H2T_NB; i++)
+		if(qs[i].doh.h2)
+			doh_h2_test_cancel(&qs[i].doh);
+	unit_assert(hc->resp_mem == 0 && hc->num_queries == 0);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	for(i=0; i<H2T_NB; i++)
+		h2t_q_free(&qs[i]);
+	free(qs);
+	free(src);
+#undef H2T_NB
+}
+
+/** a full connection (100 queries) makes a new one only while the
+ * server has fewer than two open connections: one server that holds
+ * its streams cannot take every slot */
+static void
+doh_h2_conn_cap_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv, srv2;
+	struct h2t_q* qs;
+	struct doh_h2_conn* hc, *other;
+	int i;
+	unit_show_func("services/outside_network.c", "doh_h2 connections "
+		"per server");
+	qs = (struct h2t_q*)calloc(200, sizeof(*qs));
+	unit_assert(qs);
+	for(i=0; i<200; i++)
+		h2t_q_init(&qs[i], outnet, "q.example.", "dns23.example");
+	hc = doh_h2_test_conn_new(outnet, &qs[0].sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	for(i=0; i<99; i++)
+		unit_assert(doh_h2_test_attach(hc, &qs[i].doh));
+	unit_assert(doh_h2_test_has_room(hc));
+	unit_assert(!doh_h2_test_full_new_conn(hc, 1));
+	unit_assert(doh_h2_test_attach(hc, &qs[99].doh));
+	unit_assert(!doh_h2_test_has_room(hc));
+	/* full at 100 and the only connection: a free slot opens another */
+	unit_assert(doh_h2_test_full_new_conn(hc, 1));
+	unit_assert(!doh_h2_test_full_new_conn(hc, 0));
+	/* that one takes its place in the pool, and is full too */
+	doh_h2_test_pool_remove(hc);
+	other = doh_h2_test_conn_new(outnet, &qs[100].sq);
+	unit_assert(other);
+	unit_assert(doh_h2_test_open(other));
+	h2t_srv_new(&srv2);
+	h2t_exchange(other, &srv2);
+	for(i=100; i<200; i++)
+		unit_assert(doh_h2_test_attach(other, &qs[i].doh));
+	unit_assert(!doh_h2_test_has_room(other));
+	/* two open connections to the server: no third one */
+	unit_assert(hc->state == doh_h2_open && !hc->in_tree);
+	unit_assert(!doh_h2_test_full_new_conn(other, 1));
+	/* the first one closes when its queries are done; then there is
+	 * room for another again */
+	for(i=0; i<100; i++)
+		doh_h2_test_cancel(&qs[i].doh);
+	unit_assert(hc->state == doh_h2_dead);
+	unit_assert(doh_h2_test_full_new_conn(other, 1));
+	for(i=100; i<200; i++)
+		doh_h2_test_cancel(&qs[i].doh);
+	unit_assert(other->state == doh_h2_open && other->num_queries == 0);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	nghttp2_session_del(srv2.s);
+	doh_h2_test_conn_free(hc);
+	doh_h2_test_conn_free(other);
+	unit_assert(outnet->doh_h2_all == NULL);
+	for(i=0; i<200; i++)
+		h2t_q_free(&qs[i]);
+	free(qs);
+}
+
+/** a header block with more than 8 CONTINUATION frames closes the
+ * connection, before nghttp2 sees it, whatever the nghttp2 version;
+ * 8 are fine */
+static void
+doh_h2_continuation_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1;
+	struct doh_h2_conn* hc;
+	uint8_t f[9*11+1];
+	size_t n;
+	int i;
+	unit_show_func("services/outside_network.c", "doh_h2 CONTINUATION "
+		"flood");
+	h2t_q_init(&q1, outnet, "one.example.", "dns24.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_attach(hc, &q1.doh));
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 1 && q1.doh.stream_id == 1);
+	/* HEADERS :status 200 (HPACK 0x88), then 8 empty CONTINUATION
+	 * frames, the last with END_HEADERS */
+	n = 0;
+	f[n++] = 0; f[n++] = 0; f[n++] = 1; f[n++] = NGHTTP2_HEADERS;
+	f[n++] = 0; f[n++] = 0; f[n++] = 0; f[n++] = 0; f[n++] = 1;
+	f[n++] = 0x88;
+	for(i=0; i<8; i++) {
+		f[n++] = 0; f[n++] = 0; f[n++] = 0;
+		f[n++] = NGHTTP2_CONTINUATION;
+		f[n++] = (i==7)?NGHTTP2_FLAG_END_HEADERS:0;
+		f[n++] = 0; f[n++] = 0; f[n++] = 0; f[n++] = 1;
+	}
+	/* in two reads, the HEADERS frame header split in them */
+	unit_assert(doh_h2_test_recv(hc, f, 4));
+	unit_assert(doh_h2_test_recv(hc, f+4, n-4));
+	unit_assert(hc->state == doh_h2_open && q1.doh.http_status == 200);
+	unit_assert(hc->f_cont == 8);
+	/* trailers, HEADERS with END_STREAM, then 9 CONTINUATION frames,
+	 * in one read: the count here closes the connection before
+	 * nghttp2 sees any of it, whatever its own limit */
+	n = 0;
+	f[n++] = 0; f[n++] = 0; f[n++] = 0; f[n++] = NGHTTP2_HEADERS;
+	f[n++] = NGHTTP2_FLAG_END_STREAM;
+	f[n++] = 0; f[n++] = 0; f[n++] = 0; f[n++] = 1;
+	for(i=0; i<9; i++) {
+		f[n++] = 0; f[n++] = 0; f[n++] = 0;
+		f[n++] = NGHTTP2_CONTINUATION;
+		f[n++] = 0;
+		f[n++] = 0; f[n++] = 0; f[n++] = 0; f[n++] = 1;
+	}
+	unit_assert(!doh_h2_test_recv(hc, f, n));
+	unit_assert(hc->state == doh_h2_dead && hc->f_cont == 9);
+	h2t_done(outnet, &q1, NETEVENT_CLOSED, 0);
+	unit_assert(outnet->doh_done_first == NULL);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1);
+}
+
+/** count the times s is in the file f; the file size in *bytes */
+static int
+h2t_log_count(FILE* f, const char* s, long* bytes)
+{
+	char* buf, *p;
+	long len;
+	int count = 0;
+	fflush(f);
+	unit_assert(fseek(f, 0, SEEK_END) == 0);
+	len = ftell(f);
+	unit_assert(len >= 0);
+	*bytes = len;
+	buf = (char*)malloc((size_t)len+1);
+	unit_assert(buf);
+	rewind(f);
+	unit_assert(fread(buf, 1, (size_t)len, f) == (size_t)len);
+	buf[len] = 0;
+	for(p = strstr(buf, s); p; p = strstr(p+1, s))
+		count++;
+	free(buf);
+	return count;
+}
+
+/** a server that repeats bad header fields and GOAWAY: each is logged
+ * once, with a short excerpt of the value, not once per field */
+static void
+doh_h2_log_test(struct outside_network* outnet)
+{
+	struct h2t_srv srv;
+	struct h2t_q q1;
+	struct doh_h2_conn* hc;
+	nghttp2_nv nv[64];
+	char pad[1000];
+	FILE* lf;
+	int oldv = verbosity;
+	size_t n, i;
+	long bytes = 0;
+	int32_t id;
+	unit_show_func("services/outside_network.c", "doh_h2 log once");
+	h2t_q_init(&q1, outnet, "one.example.", "dns11.example");
+	hc = doh_h2_test_conn_new(outnet, &q1.sq);
+	unit_assert(hc);
+	unit_assert(doh_h2_test_open(hc));
+	h2t_srv_new(&srv);
+	h2t_exchange(hc, &srv);
+	unit_assert(doh_h2_test_attach(hc, &q1.doh));
+	h2t_exchange(hc, &srv);
+	unit_assert(srv.nreq == 1);
+	id = q1.doh.stream_id;
+	memset(pad, 'b', sizeof(pad));
+	/* :status, a good content-type, 40 repeats of 1000 bytes and 10
+	 * bad Age fields of 1000 bytes: about 51 KiB, under the 64 KiB
+	 * header list cap */
+	memset(nv, 0, sizeof(nv));
+	n = 0;
+	nv[n].name = (uint8_t*)":status"; nv[n].namelen = 7;
+	nv[n].value = (uint8_t*)"200"; nv[n].valuelen = 3; n++;
+	nv[n].name = (uint8_t*)"content-type"; nv[n].namelen = 12;
+	nv[n].value = (uint8_t*)"application/dns-message";
+	nv[n].valuelen = 23; n++;
+	for(i = 0; i < 40; i++) {
+		nv[n].name = (uint8_t*)"content-type"; nv[n].namelen = 12;
+		nv[n].value = (uint8_t*)pad; nv[n].valuelen = sizeof(pad);
+		nv[n].flags = NGHTTP2_NV_FLAG_NO_INDEX;
+		n++;
+	}
+	for(i = 0; i < 10; i++) {
+		nv[n].name = (uint8_t*)"age"; nv[n].namelen = 3;
+		nv[n].value = (uint8_t*)pad; nv[n].valuelen = sizeof(pad);
+		nv[n].flags = NGHTTP2_NV_FLAG_NO_INDEX;
+		n++;
+	}
+	lf = tmpfile();
+	unit_assert(lf);
+	log_file(lf);
+	verbosity = VERB_ALGO;
+	unit_assert(nghttp2_submit_headers(srv.s, NGHTTP2_FLAG_END_STREAM,
+		id, NULL, nv, n, NULL) >= 0);
+	h2t_exchange(hc, &srv);
+	/* GOAWAY twice */
+	unit_assert(nghttp2_submit_goaway(srv.s, NGHTTP2_FLAG_NONE, id,
+		NGHTTP2_NO_ERROR, NULL, 0) == 0);
+	h2t_exchange(hc, &srv);
+	unit_assert(nghttp2_submit_goaway(srv.s, NGHTTP2_FLAG_NONE, id,
+		NGHTTP2_NO_ERROR, NULL, 0) == 0);
+	h2t_exchange(hc, &srv);
+	verbosity = oldv;
+	log_file(stderr);
+	h2t_done(outnet, &q1, NETEVENT_CLOSED, 0);
+	unit_assert(h2t_log_count(lf, "repeated content-type", &bytes) == 1);
+	unit_assert(h2t_log_count(lf, "ignored invalid age", &bytes) == 1);
+	unit_assert(h2t_log_count(lf, "GOAWAY received", &bytes) == 1);
+	/* at most a 64 byte excerpt of a value is logged */
+	pad[65] = 0;
+	unit_assert(h2t_log_count(lf, pad, &bytes) == 0);
+	unit_assert(bytes < 8192);
+	fclose(lf);
+	nghttp2_session_del(srv.s);
+	doh_h2_test_conn_free(hc);
+	unit_assert(outnet->doh_h2_all == NULL);
+	h2t_q_free(&q1);
+}
+
 /** HTTP/2 client tests, with an outside network of only what the
  * HTTP/2 layer uses */
 static void
@@ -1707,6 +3082,21 @@ doh_h2_test(void)
 	doh_h2_preface_test(&outnet);
 	doh_h2_goaway_held_test(&outnet);
 	doh_h2_body_test(&outnet);
+	doh_h2_user_data_test(&outnet);
+	doh_h2_queued_free_test(&outnet);
+	doh_h2_header_limits_test(&outnet);
+	doh_h2_mem_cap_test(&outnet);
+	doh_h2_requeue_cap_test(&outnet);
+	doh_h2_resp_alloc_test(&outnet);
+	doh_h2_stream_cap_test(&outnet);
+	doh_h2_write_stall_test(&outnet);
+	doh_h2_soak_test(&outnet);
+	doh_h2_idle_waiter_test(&outnet);
+	doh_h2_log_test(&outnet);
+	doh_h2_wait_split_test(&outnet);
+	doh_h2_resp_budget_test(&outnet);
+	doh_h2_conn_cap_test(&outnet);
+	doh_h2_continuation_test(&outnet);
 	unit_assert(outnet.doh_h2_pool->count == 0);
 	unit_assert(outnet.doh_h1_only->count == 0);
 	free(outnet.doh_h2_pool);
@@ -1721,12 +3111,19 @@ void doh_test(void)
 {
 	doh_port_test();
 	doh_request_test();
+	doh_user_agent_test();
+	doh_timeout_test();
 	doh_age_test();
 	doh_age_sections_test();
 	doh_question_test();
 	doh_header_test();
+#ifndef USE_WINSOCK
+	doh_h1_read_test();
+#endif
 	doh_servicedcmp_test();
 	doh_config_test();
+	doh_ua_config_test();
+	doh_wait_list_test();
 #ifdef USE_DOH_UPSTREAM_H2
 	doh_h2_test();
 #endif

@@ -190,7 +190,7 @@ if h2log $MUX_PORT "" | grep "silent\|connection failed"; then
 	fail "the connection was taken as silent"
 fi
 
-teststep "MAX_CONCURRENT_STREAMS 1: the streams are queued"
+teststep "MAX_CONCURRENT_STREAMS 1: the queries wait for a stream"
 # the first query brings the server's SETTINGS; then a burst
 expect_rcode w0.zmcs.test. A NOERROR
 expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $MCS_PORT (doh.test): peer SETTINGS, MAX_CONCURRENT_STREAMS 1"
@@ -309,23 +309,38 @@ fi
 
 teststep "GOAWAY while requests wait for a stream: they move at once"
 # the first query brings the server's SETTINGS (MAX_CONCURRENT_STREAMS 1);
-# then the server holds one stream, and 8 requests queue behind it; at
-# 0.6 s the server sends GOAWAY (last_stream_id = the held stream) and
-# answers the held stream at 1.0 s
+# then the server holds one stream, and 8 queries wait for a stream on
+# that connection (Unbound attaches no more than the server allows, so
+# they wait on its wait list, not in the nghttp2 queue); at 0.6 s the
+# server sends GOAWAY (last_stream_id = the held stream) and answers the
+# held stream at 1.0 s
 expect_rcode w0.zhg.test. A NOERROR
 expect_log unbound.log "DNS-over-HTTPS h2 127.0.0.1 port $HOLDGO_PORT (doh.test): peer SETTINGS, MAX_CONCURRENT_STREAMS 1"
 query hg.zhggo.test. A > hgdig.out &
 DIGP=$!
 wait_count "grep -c HOLDGO.port=$HOLDGO_PORT.conn=1 server.log" 1 5 || fail "the held query did not start"
 $PYTHON doh_upstream_flood.py $UNBOUND_PORT "q{i}.zhg.test" 8 20 \
-	> flood.out
+	> flood.out &
+FLOODP=$!
+# while they wait for a stream, a query that needs a free slot (zh1.test
+# is HTTP/1.1, a connection per query) does not wait behind them: it is
+# sent before the GOAWAY, the event that starts those waiters again
+wait_count "grep -c port.$HOLDGO_PORT.(doh.test):.no.free.stream,.query.waits unbound.log" 8 5 || fail "the queries did not wait for a stream"
+dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=30 n1.zh1.test. A \
+	> n1dig.out 2>&1
+wait $FLOODP
 wait $DIGP
-cat flood.out hgdig.out
+cat flood.out hgdig.out n1dig.out
 grep "sent=8 noerror=8 servfail=0 other=0 noanswer=0" flood.out >/dev/null || fail "not all 8 queued queries answered NOERROR"
 grep "status: NOERROR," hgdig.out >/dev/null || fail "the held query did not give NOERROR"
+grep "status: NOERROR," n1dig.out >/dev/null || fail "the HTTP/1.1 query did not give NOERROR"
 grep "GOAWAYHELD port=$HOLDGO_PORT conn=1 " server.log || fail "the server sent no GOAWAY"
 h2log $HOLDGO_PORT "drain after GOAWAY" || fail "the connection did not drain"
-h2log $HOLDGO_PORT "[0-9]* queued requests not sent, they go to another connection" || fail "the queued requests were not moved"
+th1=`grep "H1REQ port=$H1_PORT .* qname=n1.zh1.test" server.log | head -1 | sed -e 's/^t=\([0-9]*\) .*/\1/'`
+tgo=`grep "GOAWAYHELD port=$HOLDGO_PORT conn=1 " server.log | head -1 | sed -e 's/^t=\([0-9]*\) .*/\1/'`
+echo "HTTP/1.1 query sent at $th1, GOAWAY at $tgo"
+test -n "$th1" -a -n "$tgo" || fail "no time for the HTTP/1.1 query or the GOAWAY"
+test "$th1" -lt "$tgo" || fail "the HTTP/1.1 query waited behind the queries that wait for a stream"
 # moved before the held stream ended, and never sent on connection 1
 tans=`grep "HOLDGOANSWER port=$HOLDGO_PORT conn=1 " server.log | sed -e 's/^t=\([0-9]*\) .*/\1/'`
 test -n "$tans" || fail "the held stream was not answered"

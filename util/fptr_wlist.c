@@ -162,6 +162,7 @@ fptr_whitelist_comm_timer(void (*fptr)(void*))
 	else if(fptr == &doh_h2_idle_timer_cb) return 1;
 	else if(fptr == &doh_h2_read_timer_cb) return 1;
 	else if(fptr == &doh_h2_ping_timer_cb) return 1;
+	else if(fptr == &doh_h2_write_timer_cb) return 1;
 #endif
 #ifdef USE_DNSTAP
 	else if(fptr == &mq_wakeup_cb) return 1;

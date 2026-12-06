@@ -5022,16 +5022,26 @@ http_read_more(int fd, struct comm_point* c)
 	return 1;
 }
 
-/** return true if http header has been read (one line complete) */
+/** return true if http header has been read (one line complete).
+ * The scanned value is the number of bytes after the buffer position
+ * that an earlier call already found to hold no linefeed; the scan
+ * resumes after them, so that a long line that arrives in many small
+ * reads is scanned once, not once per read. It is updated, and set to
+ * zero when the line is complete. */
 static int
-http_header_done(sldns_buffer* buf)
+http_header_done(sldns_buffer* buf, size_t* scanned)
 {
-	size_t i;
-	for(i=sldns_buffer_position(buf); i<sldns_buffer_limit(buf); i++) {
+	size_t i = sldns_buffer_position(buf) + *scanned;
+	if(i > sldns_buffer_limit(buf))
+		i = sldns_buffer_position(buf);
+	for(; i<sldns_buffer_limit(buf); i++) {
 		/* there was a \r before the \n, but we ignore that */
-		if((char)sldns_buffer_read_u8_at(buf, i) == '\n')
+		if((char)sldns_buffer_read_u8_at(buf, i) == '\n') {
+			*scanned = 0;
 			return 1;
+		}
 	}
+	*scanned = sldns_buffer_limit(buf) - sldns_buffer_position(buf);
 	return 0;
 }
 
@@ -5063,7 +5073,11 @@ http_moveover_buffer(sldns_buffer* buf)
 	size_t pos = sldns_buffer_position(buf);
 	size_t len = sldns_buffer_remaining(buf);
 	sldns_buffer_clear(buf);
-	memmove(sldns_buffer_begin(buf), sldns_buffer_at(buf, pos), len);
+	/* the data is already at the front if pos is 0; do not copy it
+	 * again for every small read of a long line */
+	if(pos != 0)
+		memmove(sldns_buffer_begin(buf), sldns_buffer_at(buf, pos),
+			len);
 	sldns_buffer_set_position(buf, len);
 }
 
@@ -5710,6 +5724,7 @@ comm_point_http_handle_read(int fd, struct comm_point* c)
 		return 0;
 	}
 
+read_more:
 	/* read more data */
 	if(c->ssl) {
 		if(!ssl_http_read_more(c))
@@ -5736,8 +5751,13 @@ comm_point_http_handle_read(int fd, struct comm_point* c)
 		/* if we are reading headers, read more headers */
 		if(c->http_in_headers || c->http_in_chunk_headers) {
 			/* if header is done, process the header */
-			if(!http_header_done(c->buffer)) {
-				if(sldns_buffer_limit(c->buffer) ==
+			if(!http_header_done(c->buffer, &c->http_scanned)) {
+				/* the line fills the whole buffer: fail. For
+				 * DoH, if earlier lines are in front of it,
+				 * move it over and read more instead. */
+				if((!c->http_doh ||
+					sldns_buffer_position(c->buffer) == 0) &&
+					sldns_buffer_limit(c->buffer) ==
 					sldns_buffer_capacity(c->buffer)) {
 					verbose(VERB_OPS, "http header line "
 						"exceeds %d bytes, transfer "
@@ -5747,6 +5767,14 @@ comm_point_http_handle_read(int fd, struct comm_point* c)
 				/* copy remaining data to front of buffer
 				 * and set rest for writing into it */
 				http_moveover_buffer(c->buffer);
+#ifdef HAVE_SSL
+				/* a read that filled the buffer can leave
+				 * decrypted data in the TLS layer, that the
+				 * socket does not signal; read it now */
+				if(c->http_doh && c->ssl &&
+					SSL_pending(c->ssl) > 0)
+					goto read_more;
+#endif
 				/* return and wait to read more */
 				return 1;
 			}
@@ -5780,6 +5808,12 @@ comm_point_http_handle_read(int fd, struct comm_point* c)
 	 * to read more */
 	/* moveover any remaining data and read more data */
 	http_moveover_buffer(c->buffer);
+#ifdef HAVE_SSL
+	/* the TLS layer can hold more decrypted header data */
+	if(c->http_doh && c->ssl && (c->http_in_headers ||
+		c->http_in_chunk_headers) && SSL_pending(c->ssl) > 0)
+		goto read_more;
+#endif
 	/* return and wait to read more */
 	return 1;
 }
@@ -6804,6 +6838,7 @@ comm_point_create_http_out(struct comm_base *base, size_t bufsize,
 	c->http_in_headers = 1;
 	c->http_in_chunk_headers = 0;
 	c->http_is_chunked = 0;
+	c->http_scanned = 0;
 	c->http_temp = temp;
 	c->etag[0] = 0;
 #ifdef USE_MSG_FASTOPEN

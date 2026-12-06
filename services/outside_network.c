@@ -158,6 +158,11 @@ static void doh_h1_only_node_del(rbnode_type* node, void* arg);
 /** Log a message about an HTTP/2 DNS-over-HTTPS connection */
 static void doh_h2_log(enum verbosity_value v, struct doh_h2_conn* hc,
 	const char* msg);
+/** Attach the queries that wait for a stream on a pooled HTTP/2
+ * connection that has room */
+static void doh_h2_start_waiters(struct outside_network* outnet);
+/** True if a query for the full pooled HTTP/2 connection opens a new one */
+static int doh_h2_full_new_conn(struct doh_h2_conn* hc, int slot);
 #endif
 
 int 
@@ -2117,6 +2122,7 @@ outside_network_delete(struct outside_network* outnet)
 	free(outnet->doh_h2_pool);
 	free(outnet->doh_h1_only);
 	free(outnet->doh_carrier);
+	free(outnet->doh_user_agent);
 	/* check every element, since we can be called on malloc error */
 	if(outnet->pending) {
 		/* free pending elements, but do no unlink from tree. */
@@ -3584,7 +3590,7 @@ doh_str_is_token(const char* s)
 
 int
 doh_build_request(sldns_buffer* buf, char* host, int port, char* path,
-	uint8_t* msg, size_t msglen, struct config_file* cfg)
+	uint8_t* msg, size_t msglen, const char* ua)
 {
 	char portstr[16];
 	/* refuse values that would break the request line or headers */
@@ -3605,15 +3611,8 @@ doh_build_request(sldns_buffer* buf, char* host, int port, char* path,
 	if(!doh_buf_printf(buf, (strchr(host, ':')?"Host: [%s]%s\r\n":
 		"Host: %s%s\r\n"), host, portstr))
 		return 0;
-	if(cfg && !cfg->hide_http_user_agent) {
-		if(cfg->http_user_agent && cfg->http_user_agent[0]) {
-			if(!doh_buf_printf(buf, "User-Agent: %s\r\n",
-				cfg->http_user_agent))
-				return 0;
-		} else if(!doh_buf_printf(buf, "User-Agent: %s/%s\r\n",
-			PACKAGE_NAME, PACKAGE_VERSION))
-			return 0;
-	}
+	if(ua && !doh_buf_printf(buf, "User-Agent: %s\r\n", ua))
+		return 0;
 	/* RFC 8484 section 4.1: SHOULD send Accept; section 6: the media
 	 * type is application/dns-message. HTTP/1.1 framing of a body sent
 	 * without chunked encoding needs Content-Length. */
@@ -3627,6 +3626,49 @@ doh_build_request(sldns_buffer* buf, char* host, int port, char* path,
 		return 0;
 	sldns_buffer_write(buf, msg, msglen);
 	sldns_buffer_flip(buf);
+	return 1;
+}
+
+int
+doh_query_timeout(int rtt, int auth_timeout)
+{
+	/* the same timeout as DNS-over-TLS */
+	long long timeout = rtt;
+	if(rtt >= UNKNOWN_SERVER_NICENESS && rtt < auth_timeout)
+		timeout = auth_timeout;
+	/* capped so that a query never waits more than twice the
+	 * tcp-auth-query-timeout; computed in long long, a large value
+	 * does not overflow. A value of 0 has no cap, as for DoT. */
+	if(auth_timeout > 0 && timeout > 2*(long long)auth_timeout)
+		timeout = 2*(long long)auth_timeout;
+	/* and at most the largest rtt, infra-cache-max-rtt, which keeps
+	 * the deadline arithmetic in msec within an int */
+	if(timeout > RTT_MAX_TIMEOUT)
+		timeout = RTT_MAX_TIMEOUT;
+	/* a timeout of a few msec fails every query; the minimum wins
+	 * over the cap */
+	if(timeout < RTT_MIN_TIMEOUT)
+		timeout = RTT_MIN_TIMEOUT;
+	return (int)timeout;
+}
+
+int
+outnet_doh_set_user_agent(struct outside_network* outnet,
+	struct config_file* cfg)
+{
+	char* ua = NULL;
+	if(!cfg->hide_http_user_agent) {
+		/* config_read and config_set_option refuse control bytes */
+		if(cfg->http_user_agent && cfg->http_user_agent[0])
+			ua = strdup(cfg->http_user_agent);
+		else	ua = strdup(PACKAGE_NAME "/" PACKAGE_VERSION);
+		if(!ua) {
+			log_err("DNS-over-HTTPS: out of memory");
+			return 0;
+		}
+	}
+	free(outnet->doh_user_agent);
+	outnet->doh_user_agent = ua;
 	return 1;
 }
 
@@ -3755,26 +3797,28 @@ doh_all_unlink(struct outside_network* outnet, struct doh_query* doh)
 	doh->all_next = NULL;
 }
 
-/** remove the doh query from the wait list */
+/** remove the doh query from its wait list, the outnet one or the one
+ * of a pooled HTTP/2 connection */
 static void
 doh_wait_remove(struct outside_network* outnet, struct doh_query* doh)
 {
-	struct doh_query* p = outnet->doh_wait_first, *prev = NULL;
+	struct doh_query** first = &outnet->doh_wait_first;
+	struct doh_query** last = &outnet->doh_wait_last;
 	if(!doh->on_wait_list)
 		return;
-	while(p) {
-		if(p == doh) {
-			if(prev)
-				prev->wait_next = p->wait_next;
-			else	outnet->doh_wait_first = p->wait_next;
-			if(outnet->doh_wait_last == p)
-				outnet->doh_wait_last = prev;
-			break;
-		}
-		prev = p;
-		p = p->wait_next;
+	if(doh->wait_h2) {
+		first = &doh->wait_h2->w_first;
+		last = &doh->wait_h2->w_last;
 	}
+	if(doh->wait_prev)
+		doh->wait_prev->wait_next = doh->wait_next;
+	else	*first = doh->wait_next;
+	if(doh->wait_next)
+		doh->wait_next->wait_prev = doh->wait_prev;
+	else	*last = doh->wait_prev;
 	doh->on_wait_list = 0;
+	doh->wait_h2 = NULL;
+	doh->wait_prev = NULL;
 	doh->wait_next = NULL;
 }
 
@@ -3924,6 +3968,10 @@ doh_start_next(struct outside_network* outnet)
 	if(outnet->doh_in_start_next || outnet->want_to_quit)
 		return;
 	outnet->doh_in_start_next = 1;
+#ifdef USE_DOH_UPSTREAM_H2
+	/* first the queries that wait for a stream, they need no slot */
+	doh_h2_start_waiters(outnet);
+#endif
 	/* in order; a query whose server has a pooled HTTP/2 connection
 	 * needs no slot, so it does not wait behind the others */
 	for(doh = outnet->doh_wait_first; doh; doh = next) {
@@ -4017,8 +4065,9 @@ static int
 doh_check_response(struct doh_query* doh, struct serviced_query* sq,
 	struct comm_point* c)
 {
-	uint8_t* pkt = sldns_buffer_begin(doh->resp);
-	size_t len = sldns_buffer_limit(doh->resp);
+	/* an HTTP/2 response without a body has no buffer */
+	uint8_t* pkt = doh->resp?sldns_buffer_begin(doh->resp):NULL;
+	size_t len = doh->resp?sldns_buffer_limit(doh->resp):0;
 	if(!doh->ctype_ok) {
 		/* RFC 8484 section 6: application/dns-message */
 		log_addr(VERB_QUERY, "DNS-over-HTTPS: response Content-Type "
@@ -4248,8 +4297,23 @@ doh_fail_timer_cb(void* arg)
  * least 1 second) the connection is closed and its queries fail. After
  * a GOAWAY the connection takes no new streams; the streams the server
  * did not process, and the requests still queued on it, go once more on
- * a new connection. An idle connection is closed to free a slot for
+ * a new connection; a query is attached to at most DOH_H2_MAX_TRIES
+ * connections. An idle connection is closed to free a slot for
  * waiting queries.
+ *
+ * Limits on HTTP/2: a connection takes at most DOH_H2_MAX_STREAMS
+ * queries, fewer if the server's MAX_CONCURRENT_STREAMS is lower; more
+ * queries wait for a stream on the wait list of the connection, apart
+ * from the queries that wait for a slot. At DOH_H2_MAX_STREAMS a new
+ * connection takes its place in the pool if a slot is free, up to
+ * DOH_H2_MAX_CONNS open connections to one server. A query holds a
+ * response buffer only once the body arrives, and the buffers of the
+ * queries on one connection hold at most DOH_H2_RESP_MAX bytes; a body
+ * that does not fit fails its query. nghttp2 may allocate at most
+ * DOH_H2_MEM_MAX bytes per connection, and output that the server does
+ * not take for the connect timeout (at least 1 second) closes the
+ * connection. So the memory of HTTP/2 is bounded by outgoing-num-tcp,
+ * the number of connections, as for HTTP/1.1.
  *
  * The I/O is done here on a raw comm point with nghttp2 in memory mode
  * (mem_recv2/mem_send2); netevent's http2 code is server code and not
@@ -4260,7 +4324,15 @@ doh_fail_timer_cb(void* arg)
  */
 
 #ifdef USE_DOH_UPSTREAM_H2
-/** done list: link a finished query, delivered by doh_done_timer */
+/** a query is attached to at most this many HTTP/2 connections; then it
+ * is not sent again (after REFUSED_STREAM, GOAWAY, a drain or the h1
+ * fallback) but fails. A server that refuses every request before it
+ * reads it, GOAWAY(0) right after the handshake, cannot make the query
+ * reconnect until its deadline. */
+#define DOH_H2_MAX_TRIES 3
+
+/** done list: link a finished query, delivered by doh_done_timer. With
+ * requeue it is dispatched again, unless it has used up its tries */
 static void
 doh_done_add(struct outside_network* outnet, struct doh_query* doh,
 	int error, int requeue)
@@ -4268,6 +4340,23 @@ doh_done_add(struct outside_network* outnet, struct doh_query* doh,
 	struct timeval tv;
 	log_assert(!doh->on_done_list && !doh->on_wait_list && !doh->cp &&
 		!doh->h2);
+	if(requeue && doh->h2_tries >= DOH_H2_MAX_TRIES) {
+		if(doh->sq && verbosity >= VERB_QUERY) {
+			char m[96];
+			snprintf(m, sizeof(m), "DNS-over-HTTPS: query was on "
+				"%d connections and not answered, fail it, to",
+				doh->h2_tries);
+			log_addr(VERB_QUERY, m, &doh->sq->addr,
+				doh->sq->addrlen);
+		}
+		requeue = 0;
+		error = NETEVENT_CLOSED;
+	}
+	if(requeue) {
+		/* it holds only its request while it waits again */
+		sldns_buffer_free(doh->resp);
+		doh->resp = NULL;
+	}
 	doh->on_done_list = 1;
 	doh->done_error = error;
 	doh->done_requeue = requeue;
@@ -4307,14 +4396,28 @@ doh_done_unlink(struct outside_network* outnet, struct doh_query* doh)
 static void
 doh_wait_add(struct outside_network* outnet, struct doh_query* doh)
 {
-	verbose(VERB_ALGO, "DNS-over-HTTPS: all %d slots in use, query waits",
-		(int)outnet->num_tcp);
+	verbose(VERB_ALGO, "DNS-over-HTTPS: no free slot (of %d), query "
+		"waits", (int)outnet->num_tcp);
 	doh->on_wait_list = 1;
+	doh->wait_h2 = NULL;
 	doh->wait_next = NULL;
+	doh->wait_prev = outnet->doh_wait_last;
 	if(outnet->doh_wait_last)
 		outnet->doh_wait_last->wait_next = doh;
 	else	outnet->doh_wait_first = doh;
 	outnet->doh_wait_last = doh;
+}
+
+void
+doh_test_wait_add(struct outside_network* outnet, struct doh_query* doh)
+{
+	doh_wait_add(outnet, doh);
+}
+
+void
+doh_test_wait_remove(struct outside_network* outnet, struct doh_query* doh)
+{
+	doh_wait_remove(outnet, doh);
 }
 
 int
@@ -4337,6 +4440,33 @@ doh_h2_key_cmp(const void* key1, const void* key2)
 #define DOH_H2_LAST_STREAM_ID 0x7fffff00u
 /** stop filling the output buffer from nghttp2 at this many bytes */
 #define DOH_H2_OUT_FILL 65536
+/** largest response header list on a stream, all its header blocks,
+ * counted as for SETTINGS_MAX_HEADER_LIST_SIZE (RFC 9113 section 6.5.2,
+ * name and value plus 32 per field). nghttp2 does not enforce the
+ * setting on what it receives, doh_h2_on_header does */
+#define DOH_H2_MAX_HEADER_LIST 65536
+/** most queries attached to one connection, also when the server allows
+ * more streams; at this many, more queries open another connection if a
+ * slot is free, else they wait */
+#define DOH_H2_MAX_STREAMS 100
+/** most open connections to one server that a full connection makes:
+ * one server cannot take every slot */
+#define DOH_H2_MAX_CONNS 2
+/** most bytes of response buffers of the queries attached to one
+ * connection; a typical answer takes the first DOH_H2_RESP_START */
+#define DOH_H2_RESP_MAX (1024*1024)
+/** most bytes nghttp2 may allocate for one connection. Above it the
+ * allocation fails, nghttp2 gives NGHTTP2_ERR_NOMEM and the connection
+ * dies. A busy connection uses well below 100 KiB; requests that queue
+ * up because the server does not read are what grows */
+#define DOH_H2_MEM_MAX (1024*1024)
+/** first size of the HTTP/2 response buffer; it doubles as the body
+ * grows, up to DOH_MAX_MESSAGE_SIZE */
+#define DOH_H2_RESP_START 2048
+/** most CONTINUATION frames after a HEADERS or PUSH_PROMISE, as the
+ * max_continuations default of nghttp2 1.61.0; counted here for every
+ * nghttp2 version, also for a header block that nghttp2 ignores */
+#define DOH_H2_MAX_CONTINUATIONS 8
 
 static int setup_comm_ssl(struct comm_point* cp,
 	struct outside_network* outnet, int fd, char* host);
@@ -4420,17 +4550,125 @@ doh_h2_log(enum verbosity_value v, struct doh_h2_conn* hc, const char* msg)
 }
 
 /** take the connection out of the pool, so it gets no new queries */
+static void doh_h2_start_soon(struct outside_network* outnet);
+
 static void
 doh_h2_pool_remove(struct doh_h2_conn* hc)
 {
+	struct outside_network* outnet = hc->outnet;
 	if(!hc->in_tree)
 		return;
-	(void)rbtree_delete(hc->outnet->doh_h2_pool, &hc->key);
+	(void)rbtree_delete(outnet->doh_h2_pool, &hc->key);
 	hc->in_tree = 0;
+	if(!hc->w_first)
+		return;
+	/* the queries that wait for a stream on it go, in order, to the
+	 * front of the outnet wait list; the start run dispatches them
+	 * again, to a new connection or a slot */
+	while(hc->w_last) {
+		struct doh_query* doh = hc->w_last;
+		doh_wait_remove(outnet, doh);
+		doh->on_wait_list = 1;
+		doh->wait_prev = NULL;
+		doh->wait_next = outnet->doh_wait_first;
+		if(outnet->doh_wait_first)
+			outnet->doh_wait_first->wait_prev = doh;
+		else	outnet->doh_wait_last = doh;
+		outnet->doh_wait_first = doh;
+	}
+	doh_h2_start_soon(outnet);
+}
+
+/** true if the connection takes another query: fewer attached than the
+ * server's MAX_CONCURRENT_STREAMS, once its SETTINGS are known, and
+ * than DOH_H2_MAX_STREAMS. Queries above the server's limit would only
+ * wait in the nghttp2 queue, each holding memory there. */
+static int
+doh_h2_has_room(struct doh_h2_conn* hc)
+{
+	uint32_t m = DOH_H2_MAX_STREAMS;
+	if(hc->session && hc->settings_in) {
+		uint32_t r = nghttp2_session_get_remote_settings(hc->session,
+			NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS);
+		if(r < m)
+			m = r;
+	}
+	return (uint32_t)hc->num_queries < m;
+}
+
+/** true if a query waits for a stream on this pooled connection, which
+ * has room for it: it attaches at the next start run, so the connection
+ * must not be closed to free a slot */
+static int
+doh_h2_has_waiter(struct doh_h2_conn* hc)
+{
+	return hc->in_tree && hc->w_first && doh_h2_has_room(hc);
+}
+
+/** run the start timer, also without a free slot; doh_schedule_start
+ * only runs it for a free slot. Safe inside nghttp2 callbacks, it only
+ * sets a timer. */
+static void
+doh_h2_start_soon(struct outside_network* outnet)
+{
+	struct timeval tv;
+	if(outnet->want_to_quit || !outnet->doh_start_timer)
+		return;
+	memset(&tv, 0, sizeof(tv));
+	comm_timer_set(outnet->doh_start_timer, &tv);
+}
+
+/** the pooled connection may have room again: the queries that wait for
+ * a stream on it attach from the start timer */
+static void
+doh_h2_room_freed(struct doh_h2_conn* hc)
+{
+	if(doh_h2_has_waiter(hc))
+		doh_h2_start_soon(hc->outnet);
+}
+
+static void
+doh_h2_start_waiters(struct outside_network* outnet)
+{
+	/* the connections are kept until the done timer frees the dead
+	 * ones, so the walk is safe; an attach that kills its connection
+	 * moves the waiters of it to the outnet list (doh_h2_pool_remove).
+	 * At most one connection per slot is in the pool. */
+	struct doh_h2_conn* hc;
+	for(hc = outnet->doh_h2_all; hc; hc = hc->all_next) {
+		while(doh_h2_has_waiter(hc)) {
+			struct doh_query* doh = hc->w_first;
+			doh_wait_remove(outnet, doh);
+			if(!doh_dispatch(doh, 1)) {
+				struct timeval tv;
+				memset(&tv, 0, sizeof(tv));
+				comm_timer_set(doh->fail_timer, &tv);
+			}
+		}
+	}
+}
+
+/** put a query on the wait list of the pooled connection hc, FIFO; it
+ * waits for a stream there */
+static void
+doh_h2_wait_add(struct doh_h2_conn* hc, struct doh_query* doh)
+{
+	log_assert(hc->in_tree && !doh->on_wait_list);
+	doh_h2_log(VERB_ALGO, hc, "no free stream, query waits");
+	doh->on_wait_list = 1;
+	doh->wait_h2 = hc;
+	doh->wait_next = NULL;
+	doh->wait_prev = hc->w_last;
+	if(hc->w_last)
+		hc->w_last->wait_next = doh;
+	else	hc->w_first = doh;
+	hc->w_last = doh;
 }
 
 /** unlink a query from its connection. With rst, a submitted stream is
- * reset with CANCEL. nghttp2 gets no more callbacks for it in any case.
+ * reset with CANCEL. nghttp2 gets no more callbacks for it in any case:
+ * when nghttp2 does not clear the stream's user data, the connection is
+ * marked and dies before nghttp2 runs again (doh_h2_stale_kill).
  * Not inside nghttp2 callbacks with rst. */
 static void
 doh_h2_detach(struct doh_query* doh, int rst)
@@ -4452,12 +4690,23 @@ doh_h2_detach(struct doh_query* doh, int rst)
 			(void)nghttp2_submit_rst_stream(hc->session,
 				NGHTTP2_FLAG_NONE, doh->stream_id,
 				NGHTTP2_CANCEL);
-		(void)nghttp2_session_set_stream_user_data(hc->session,
-			doh->stream_id, NULL);
+		/* fails for a stream that nghttp2 no longer knows, which
+		 * then gets no callbacks; but also, before nghttp2 1.33.0,
+		 * for a request that waits in its queue, which keeps the
+		 * pointer. The query may be freed after this, so either
+		 * way nghttp2 must not run again on this session. */
+		if(nghttp2_session_set_stream_user_data(hc->session,
+			doh->stream_id, NULL) != 0)
+			hc->user_data_stale = 1;
 	}
+	/* its response buffer, if any, is no longer the connection's */
+	log_assert(hc->resp_mem >= doh->h2_resp_mem);
+	hc->resp_mem -= doh->h2_resp_mem;
+	doh->h2_resp_mem = 0;
 	doh->h2 = NULL;
 	doh->stream_id = 0;
 	doh->h2_sent = 0;
+	doh_h2_room_freed(hc);
 }
 
 /** the connection is dead: out of the pool, no more I/O, every query on
@@ -4478,6 +4727,7 @@ doh_h2_kill(struct doh_h2_conn* hc, int error)
 	comm_timer_disable(hc->idle_timer);
 	comm_timer_disable(hc->read_timer);
 	comm_timer_disable(hc->ping_timer);
+	comm_timer_disable(hc->write_timer);
 	while(hc->q_first) {
 		struct doh_query* doh = hc->q_first;
 		doh_h2_detach(doh, 0);
@@ -4488,6 +4738,36 @@ doh_h2_kill(struct doh_h2_conn* hc, int error)
 	comm_timer_set(outnet->doh_done_timer, &tv);
 }
 
+/** if nghttp2 may still hold a detached query (user_data_stale), or
+ * an nghttp2 allocation was refused at the memory cap (mem_over), kill
+ * the connection, with no more nghttp2 calls that can run callbacks;
+ * nghttp2_session_del, later, runs none. An nghttp2 call that ignored
+ * the refusal (a submit whose result is not checked) is caught here
+ * too. Returns 1 if the connection is dead. Not inside nghttp2
+ * callbacks. */
+static int
+doh_h2_stale_kill(struct doh_h2_conn* hc)
+{
+	if(hc->state == doh_h2_dead)
+		return 1;
+	if(hc->mem_over) {
+		if(verbosity >= VERB_QUERY) {
+			char m[96];
+			snprintf(m, sizeof(m), "nghttp2 memory over %d bytes, "
+				"close", (int)DOH_H2_MEM_MAX);
+			doh_h2_log(VERB_QUERY, hc, m);
+		}
+		doh_h2_kill(hc, NETEVENT_CLOSED);
+		return 1;
+	}
+	if(!hc->user_data_stale)
+		return 0;
+	doh_h2_log(VERB_QUERY, hc, "nghttp2 did not clear the user data of "
+		"a cancelled stream, close");
+	doh_h2_kill(hc, NETEVENT_CLOSED);
+	return 1;
+}
+
 /** close and free the connection; it must have no queries */
 static void
 doh_h2_conn_free(struct doh_h2_conn* hc)
@@ -4495,6 +4775,7 @@ doh_h2_conn_free(struct doh_h2_conn* hc)
 	struct outside_network* outnet = hc->outnet;
 	log_assert(hc->num_queries == 0 && hc->q_first == NULL);
 	doh_h2_pool_remove(hc);
+	log_assert(hc->w_first == NULL && hc->resp_mem == 0);
 	if(hc->all_prev)
 		hc->all_prev->all_next = hc->all_next;
 	else	outnet->doh_h2_all = hc->all_next;
@@ -4523,6 +4804,7 @@ doh_h2_conn_free(struct doh_h2_conn* hc)
 	comm_timer_delete(hc->idle_timer);
 	comm_timer_delete(hc->read_timer);
 	comm_timer_delete(hc->ping_timer);
+	comm_timer_delete(hc->write_timer);
 	free(hc->outbuf);
 	free(hc->key.tls_auth_name);
 	free(hc);
@@ -4552,20 +4834,37 @@ doh_h2_drain(struct doh_h2_conn* hc, const char* why)
 	if(hc->state != doh_h2_open)
 		return;
 	doh_h2_log(VERB_QUERY, hc, why);
+	/* the queries that wait for a stream on it go to a new one */
 	doh_h2_pool_remove(hc);
 	hc->state = doh_h2_draining;
 }
 
-/* ---- nghttp2 memory, counted for outnet_get_mem ---- */
+/* ---- nghttp2 memory, counted for outnet_get_mem, and capped at
+ * DOH_H2_MEM_MAX per connection ---- */
 
 /** header in front of the nghttp2 allocations, keeps the size */
 #define DOH_H2_MEMHDR 16
+
+/** true if the connection may add more bytes of nghttp2 memory;
+ * else it is marked, it dies before nghttp2 runs again. The caller
+ * then returns NULL: nghttp2 gives NGHTTP2_ERR_NOMEM, fatal for the
+ * session in mem_recv and mem_send. Inside nghttp2, so no kill here */
+static int
+doh_h2_mem_ok(struct doh_h2_conn* hc, size_t add)
+{
+	if(hc->mem <= DOH_H2_MEM_MAX && add <= DOH_H2_MEM_MAX - hc->mem)
+		return 1;
+	hc->mem_over = 1;
+	return 0;
+}
 
 static void*
 doh_h2_malloc(size_t size, void* mud)
 {
 	uint8_t* p;
 	if(size > ((size_t)-1) - DOH_H2_MEMHDR)
+		return NULL;
+	if(!doh_h2_mem_ok((struct doh_h2_conn*)mud, size))
 		return NULL;
 	p = (uint8_t*)malloc(size + DOH_H2_MEMHDR);
 	if(!p)
@@ -4611,6 +4910,9 @@ doh_h2_realloc(void* ptr, size_t size, void* mud)
 		return NULL;
 	p = (uint8_t*)ptr - DOH_H2_MEMHDR;
 	memcpy(&old, p, sizeof(old));
+	if(size > old && !doh_h2_mem_ok((struct doh_h2_conn*)mud,
+		size - old))
+		return NULL;
 	p = (uint8_t*)realloc(p, size + DOH_H2_MEMHDR);
 	if(!p)
 		return NULL;
@@ -4689,6 +4991,18 @@ doh_h2_on_header(nghttp2_session* session, const nghttp2_frame* frame,
 		session, frame->hd.stream_id);
 	if(!doh)
 		return 0;
+	/* interim responses and trailers count too; nghttp2 limits a
+	 * field to 64 KiB, so this does not overflow */
+	doh->h2_hdr_len += namelen + valuelen + 32;
+	if(doh->h2_hdr_len > DOH_H2_MAX_HEADER_LIST) {
+		/* nghttp2 resets the stream, the query fails in
+		 * doh_h2_on_stream_close */
+		if(!doh->h2_bad)
+			verbose(VERB_QUERY, "DNS-over-HTTPS: response headers "
+				"longer than %d bytes", DOH_H2_MAX_HEADER_LIST);
+		doh->h2_bad = 1;
+		return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+	}
 	/* nghttp2 checks that names are lowercase and that pseudo headers
 	 * come first, so :status is the first field of a response block */
 	if(namelen == 7 && memcmp(name, ":status", 7) == 0) {
@@ -4716,9 +5030,13 @@ doh_h2_on_header(nghttp2_session* session, const nghttp2_frame* frame,
 	if(namelen == 12 && memcmp(name, "content-type", 12) == 0) {
 		/* RFC 9110 section 8.3: a single value, as on the HTTP/1.1 path */
 		if(doh->ctype_seen) {
-			verbose(VERB_QUERY, "DNS-over-HTTPS: repeated "
-				"content-type header: %.*s", (int)valuelen,
-				(const char*)value);
+			/* logged once per response, with an excerpt: a
+			 * server can repeat a long field many times */
+			if(!doh->h2_bad)
+				verbose(VERB_QUERY, "DNS-over-HTTPS: repeated "
+					"content-type header: %.*s",
+					(int)(valuelen>64?64:valuelen),
+					(const char*)value);
 			doh->h2_bad = 1;
 			return 0;
 		}
@@ -4732,10 +5050,52 @@ doh_h2_on_header(nghttp2_session* session, const nghttp2_frame* frame,
 		/* RFC 8484 section 5.1, the TTLs are decreased by Age */
 		if(doh_h2_parse_num(value, valuelen, &n) && n >= 0)
 			doh->age = n;
-		else	verbose(VERB_ALGO, "DNS-over-HTTPS: ignored invalid "
-				"age: %.*s", (int)valuelen, (const char*)value);
+		else if(!doh->age_logged) {
+			doh->age_logged = 1;
+			verbose(VERB_ALGO, "DNS-over-HTTPS: ignored invalid "
+				"age: %.*s", (int)(valuelen>64?64:valuelen),
+				(const char*)value);
+		}
 	}
 	return 0;
+}
+
+/** room in doh->resp for need bytes in all, need at most
+ * DOH_MAX_MESSAGE_SIZE: the buffer is made at the first body bytes and
+ * doubles as the body grows, so a query that waits for its answer holds
+ * no response buffer. The buffers of the queries on the connection hc
+ * hold at most DOH_H2_RESP_MAX bytes. Returns 1 if there is room, 0 when
+ * out of memory, -1 when over DOH_H2_RESP_MAX. */
+static int
+doh_h2_resp_reserve(struct doh_h2_conn* hc, struct doh_query* doh,
+	size_t need)
+{
+	size_t cap, old;
+	if(doh->resp && sldns_buffer_capacity(doh->resp) >= need)
+		return 1;
+	old = doh->resp?sldns_buffer_capacity(doh->resp):0;
+	cap = doh->resp?old*2:DOH_H2_RESP_START;
+	if(cap < need)
+		cap = need;
+	if(cap > DOH_MAX_MESSAGE_SIZE)
+		cap = DOH_MAX_MESSAGE_SIZE;
+	/* the response buffers of a server's streams are bounded per
+	 * connection, so by outgoing-num-tcp; a body that does not fit
+	 * fails its query, the others go on */
+	log_assert(hc->resp_mem >= doh->h2_resp_mem && cap > old &&
+		doh->h2_resp_mem == old);
+	if(cap - old > DOH_H2_RESP_MAX || hc->resp_mem >
+		DOH_H2_RESP_MAX - (cap - old))
+		return -1;
+	if(!doh->resp) {
+		doh->resp = sldns_buffer_new(cap);
+		if(!doh->resp)
+			return 0;
+	} else if(!sldns_buffer_set_capacity(doh->resp, cap))
+		return 0;
+	hc->resp_mem += cap - old;
+	doh->h2_resp_mem = cap;
+	return 1;
 }
 
 static int
@@ -4743,23 +5103,39 @@ doh_h2_on_data_chunk(nghttp2_session* session, uint8_t ATTR_UNUSED(flags),
 	int32_t stream_id, const uint8_t* data, size_t len,
 	void* cb_arg)
 {
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)cb_arg;
 	struct doh_query* doh = (struct doh_query*)
 		nghttp2_session_get_stream_user_data(session, stream_id);
+	size_t pos;
+	int nomem = 0, r;
 	if(!doh)
 		return 0;
+	pos = doh->resp?sldns_buffer_position(doh->resp):0;
 	/* RFC 8484 section 6: at most 65535 bytes */
-	if(len > sldns_buffer_remaining(doh->resp)) {
+	if(!doh->resp_overflow && len <= DOH_MAX_MESSAGE_SIZE - pos &&
+		(r=doh_h2_resp_reserve(hc, doh, pos + len)) != 1) {
+		if(r == 0)
+			log_err("DNS-over-HTTPS: out of memory");
+		else if(verbosity >= VERB_QUERY) {
+			char m[100];
+			snprintf(m, sizeof(m), "stream %d: response buffers "
+				"of the connection over %d bytes, cancel it",
+				(int)stream_id, (int)DOH_H2_RESP_MAX);
+			doh_h2_log(VERB_QUERY, hc, m);
+		}
+		nomem = 1;
+	}
+	if(doh->resp_overflow || nomem || len > DOH_MAX_MESSAGE_SIZE - pos) {
 		/* stop the server sending more: the stream closes with
 		 * CANCEL and the query fails. A nonzero return here would
 		 * be fatal for the whole session. */
 		if(!doh->resp_overflow) {
-			if(verbosity >= VERB_QUERY) {
+			if(verbosity >= VERB_QUERY && !nomem) {
 				char m[80];
 				snprintf(m, sizeof(m), "stream %d: response "
 					"larger than %d bytes, cancel it",
 					(int)stream_id, DOH_MAX_MESSAGE_SIZE);
-				doh_h2_log(VERB_QUERY, (struct doh_h2_conn*)
-					cb_arg, m);
+				doh_h2_log(VERB_QUERY, hc, m);
 			}
 			(void)nghttp2_submit_rst_stream(session,
 				NGHTTP2_FLAG_NONE, stream_id, NGHTTP2_CANCEL);
@@ -4790,9 +5166,9 @@ doh_h2_on_frame_recv(nghttp2_session* session, const nghttp2_frame* frame,
 	if(frame->hd.type == NGHTTP2_SETTINGS &&
 		!(frame->hd.flags & NGHTTP2_FLAG_ACK)) {
 		/* the server's connection preface (RFC 9113 section 3.4)
-		 * is here; the connect timer stops in doh_h2_after_io */
-		hc->settings_in = 1;
-		if(verbosity >= VERB_ALGO) {
+		 * is here; the connect timer stops in doh_h2_after_io.
+		 * Only the first is logged, a server can send many. */
+		if(!hc->settings_in && verbosity >= VERB_ALGO) {
 			char m[64];
 			snprintf(m, sizeof(m), "peer SETTINGS, "
 				"MAX_CONCURRENT_STREAMS %u", (unsigned)
@@ -4800,11 +5176,11 @@ doh_h2_on_frame_recv(nghttp2_session* session, const nghttp2_frame* frame,
 				NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS));
 			doh_h2_log(VERB_ALGO, hc, m);
 		}
+		hc->settings_in = 1;
 	} else if(frame->hd.type == NGHTTP2_GOAWAY) {
 		/* nghttp2 closes the streams above last_stream_id with
 		 * REFUSED_STREAM; those are sent again */
-		hc->goaway = 1;
-		if(verbosity >= VERB_QUERY) {
+		if(!hc->goaway && verbosity >= VERB_QUERY) {
 			char m[80];
 			snprintf(m, sizeof(m), "GOAWAY received, "
 				"last_stream_id %d, error %u",
@@ -4812,6 +5188,8 @@ doh_h2_on_frame_recv(nghttp2_session* session, const nghttp2_frame* frame,
 				(unsigned)frame->goaway.error_code);
 			doh_h2_log(VERB_QUERY, hc, m);
 		}
+		/* logged once per connection */
+		hc->goaway = 1;
 	}
 	return 0;
 }
@@ -4893,8 +5271,9 @@ doh_h2_on_stream_close(nghttp2_session* session, int32_t stream_id,
 	} else if(doh->h2_bad) {
 		doh_h2_log(VERB_QUERY, hc, "malformed response headers");
 		error = NETEVENT_CLOSED;
-	} else {
-		/* doh_finish checks the rest, as for HTTP/1.1 */
+	} else if(doh->resp) {
+		/* doh_finish checks the rest, as for HTTP/1.1; without a
+		 * body there is no buffer, and the length check fails it */
 		sldns_buffer_flip(doh->resp);
 	}
 	/* the stream is closed, no reset; delivered from the timer */
@@ -4935,10 +5314,9 @@ static int
 doh_h2_submit(struct doh_h2_conn* hc, struct doh_query* doh)
 {
 	struct serviced_query* sq = doh->sq;
-	struct config_file* cfg = hc->outnet->cfg;
 	nghttp2_nv nva[8];
 	nghttp2_data_provider2 prd;
-	char auth[300], clen[16], ua[256];
+	char auth[300], clen[16];
 	int port = (int)ntohs(((struct sockaddr_in*)&hc->key.addr)->sin_port);
 	int32_t id;
 	size_t n = 0;
@@ -4962,13 +5340,8 @@ doh_h2_submit(struct doh_h2_conn* hc, struct doh_query* doh)
 	doh_h2_nv(nva, &n, "content-type", "application/dns-message");
 	/* some servers want content-length on a POST also with h2 */
 	doh_h2_nv(nva, &n, "content-length", clen);
-	if(cfg && !cfg->hide_http_user_agent) {
-		if(cfg->http_user_agent && cfg->http_user_agent[0])
-			snprintf(ua, sizeof(ua), "%s", cfg->http_user_agent);
-		else	snprintf(ua, sizeof(ua), "%s/%s", PACKAGE_NAME,
-				PACKAGE_VERSION);
-		doh_h2_nv(nva, &n, "user-agent", ua);
-	}
+	if(hc->outnet->doh_user_agent)
+		doh_h2_nv(nva, &n, "user-agent", hc->outnet->doh_user_agent);
 	memset(&prd, 0, sizeof(prd));
 	prd.read_callback = doh_h2_read_body;
 	doh->msg_off = 0;
@@ -5020,14 +5393,14 @@ doh_h2_submit_or_requeue(struct doh_h2_conn* hc, struct doh_query* doh)
 static int
 doh_h2_attach(struct doh_h2_conn* hc, struct doh_query* doh)
 {
-	if(!doh->resp) {
-		doh->resp = sldns_buffer_new(DOH_MAX_MESSAGE_SIZE);
-		if(!doh->resp) {
-			log_err("DNS-over-HTTPS: out of memory");
-			return 0;
-		}
+	/* the response buffer is made when the body arrives, and counted
+	 * against the connection (DOH_H2_RESP_MAX) */
+	if(doh->resp) {
+		sldns_buffer_free(doh->resp);
+		doh->resp = NULL;
 	}
-	sldns_buffer_clear(doh->resp);
+	doh->h2_resp_mem = 0;
+	doh->h2_tries++;
 	doh->resp_overflow = 0;
 	doh->ctype_ok = 0;
 	doh->ctype_seen = 0;
@@ -5035,6 +5408,8 @@ doh_h2_attach(struct doh_h2_conn* hc, struct doh_query* doh)
 	doh->http_status = 0;
 	doh->h2_block = 0;
 	doh->h2_bad = 0;
+	doh->age_logged = 0;
+	doh->h2_hdr_len = 0;
 	doh->h2_end = 0;
 	doh->h2_sent = 0;
 	doh->h2 = hc;
@@ -5061,6 +5436,47 @@ doh_h2_attach(struct doh_h2_conn* hc, struct doh_query* doh)
 
 /* ---- connection I/O ---- */
 
+/** follow the frame headers in the bytes from the server, before they
+ * go to nghttp2 (RFC 9113 section 4.1; the server's preface is a
+ * SETTINGS frame, there is no other preamble). Returns 0 if a header
+ * block has more than DOH_H2_MAX_CONTINUATIONS CONTINUATION frames: a
+ * CONTINUATION flood. nghttp2 before 1.61.0 does not limit those, and
+ * goes on decoding the header blocks it ignores, after a stream reset. */
+static int
+doh_h2_frame_scan(struct doh_h2_conn* hc, const uint8_t* data, size_t len)
+{
+	while(len > 0) {
+		size_t n;
+		if(hc->f_left > 0) {
+			n = (len < hc->f_left)?len:hc->f_left;
+			hc->f_left -= n;
+			data += n;
+			len -= n;
+			continue;
+		}
+		n = sizeof(hc->fh) - hc->fh_len;
+		if(n > len)
+			n = len;
+		memcpy(hc->fh + hc->fh_len, data, n);
+		hc->fh_len += n;
+		data += n;
+		len -= n;
+		if(hc->fh_len < sizeof(hc->fh))
+			break;
+		hc->fh_len = 0;
+		hc->f_left = ((size_t)hc->fh[0]<<16) | ((size_t)hc->fh[1]<<8) |
+			(size_t)hc->fh[2];
+		if(hc->fh[3] == NGHTTP2_CONTINUATION) {
+			if(++hc->f_cont > DOH_H2_MAX_CONTINUATIONS) {
+				doh_h2_log(VERB_QUERY, hc, "too many "
+					"CONTINUATION frames, close");
+				return 0;
+			}
+		} else	hc->f_cont = 0;
+	}
+	return 1;
+}
+
 /** SSL_read calls per doh_h2_read: a server that sends faster than
  * the frames are processed must not keep the worker in one callback */
 #define DOH_H2_READ_MAX 4
@@ -5078,8 +5494,11 @@ doh_h2_read(struct doh_h2_conn* hc, int* want_write)
 		ERR_clear_error();
 		r = SSL_read((SSL*)hc->ssl, buf, (int)sizeof(buf));
 		if(r > 0) {
-			nghttp2_ssize n = nghttp2_session_mem_recv2(
-				hc->session, buf, (size_t)r);
+			nghttp2_ssize n;
+			if(!doh_h2_frame_scan(hc, buf, (size_t)r))
+				return 0;
+			n = nghttp2_session_mem_recv2(hc->session, buf,
+				(size_t)r);
 			if(n < 0) {
 				if(verbosity >= VERB_QUERY) {
 					char m[80];
@@ -5128,6 +5547,9 @@ doh_h2_write(struct doh_h2_conn* hc, int* want_write)
 			r = SSL_write((SSL*)hc->ssl, hc->outbuf + hc->out_off,
 				(int)(hc->out_len - hc->out_off));
 			if(r > 0) {
+				/* progress: doh_h2_after_io starts the
+				 * stall time again if output is left */
+				comm_timer_disable(hc->write_timer);
 				hc->out_off += (size_t)r;
 				continue;
 			}
@@ -5190,7 +5612,8 @@ doh_h2_close(struct doh_h2_conn* hc, const char* why)
 	if(hc->state == doh_h2_dead)
 		return;
 	doh_h2_log(VERB_QUERY, hc, why);
-	if(hc->session && hc->ssl && !hc->ssl_fatal) {
+	if(hc->session && hc->ssl && !hc->ssl_fatal &&
+		!hc->user_data_stale && !hc->mem_over) {
 		int ww = 0;
 		/* best effort, the socket closes right after */
 		(void)nghttp2_session_terminate_session(hc->session,
@@ -5232,11 +5655,14 @@ doh_h2_move_unsent(struct doh_h2_conn* hc)
 static void
 doh_h2_after_io(struct doh_h2_conn* hc, int want_write)
 {
-	if(hc->state == doh_h2_dead)
+	if(doh_h2_stale_kill(hc))
 		return;
 	/* the server's preface arrived, it is in time */
 	if(hc->settings_in && comm_timer_is_set(hc->connect_timer))
 		comm_timer_disable(hc->connect_timer);
+	/* a SETTINGS frame, the first or a later one, may have raised
+	 * MAX_CONCURRENT_STREAMS: room for the queries that wait */
+	doh_h2_room_freed(hc);
 	/* new streams go to a new connection after a GOAWAY, or when the
 	 * stream ids run out (RFC 9113 section 5.1.1) */
 	if(hc->state == doh_h2_open) {
@@ -5249,6 +5675,8 @@ doh_h2_after_io(struct doh_h2_conn* hc, int want_write)
 			doh_h2_drain(hc, "drain, stream ids used up");
 		if(hc->state == doh_h2_draining)
 			doh_h2_move_unsent(hc);
+		if(doh_h2_stale_kill(hc))
+			return;
 	}
 	if(hc->num_queries == 0) {
 		struct outside_network* outnet = hc->outnet;
@@ -5256,10 +5684,17 @@ doh_h2_after_io(struct doh_h2_conn* hc, int want_write)
 			doh_h2_close(hc, "drained, close");
 			return;
 		}
+		/* it was full and a new connection took its place in the
+		 * pool; it gets no new queries, so it does not stay idle */
+		if(!hc->in_tree) {
+			doh_h2_close(hc, "out of the pool and idle, close");
+			return;
+		}
 		/* queries wait for a slot and this idle connection holds
 		 * one: give it up now, not after the idle timeout */
 		if(outnet->doh_wait_first &&
-			outnet->doh_num_active >= outnet->num_tcp) {
+			outnet->doh_num_active >= outnet->num_tcp &&
+			!doh_h2_has_waiter(hc)) {
 			doh_h2_close(hc, "idle while queries wait for a slot, "
 				"close");
 			return;
@@ -5280,6 +5715,21 @@ doh_h2_after_io(struct doh_h2_conn* hc, int want_write)
 		doh_h2_kill(hc, NETEVENT_CLOSED);
 		return;
 	}
+	/* output that SSL_write takes none of: the server does not read.
+	 * The timer is not started again while it runs, so frames that
+	 * keep coming from the server do not put it off; only a write
+	 * that makes progress (doh_h2_write) or no output stops it */
+	if(hc->out_off < hc->out_len) {
+		if(!comm_timer_is_set(hc->write_timer)) {
+			struct timeval tv;
+			int t = hc->outnet->https_upstream_connect_timeout;
+			if(t < 1000)
+				t = 1000;
+			tv.tv_sec = t/1000;
+			tv.tv_usec = (t%1000)*1000;
+			comm_timer_set(hc->write_timer, &tv);
+		}
+	} else	comm_timer_disable(hc->write_timer);
 	/* full duplex: always read, write when output is left */
 	if(hc->cp)
 		comm_point_listen_for_rw(hc->cp, 1,
@@ -5303,6 +5753,9 @@ doh_h2_pump(struct doh_h2_conn* hc)
 	hc->in_pump = 1;
 	if(hc->ssl) do {
 		hc->pump_again = 0;
+		/* mem_recv and mem_send run the callbacks */
+		if(doh_h2_stale_kill(hc))
+			break;
 		r = doh_h2_read(hc, &want_write);
 		more = (r == 2);
 		if(r == 0) {
@@ -5322,6 +5775,8 @@ doh_h2_pump(struct doh_h2_conn* hc)
 		}
 		/* a read can queue SETTINGS ACK, WINDOW_UPDATE, PING ACK
 		 * and RST_STREAM: always write after it */
+		if(doh_h2_stale_kill(hc))
+			break;
 		if(!doh_h2_write(hc, &want_write)) {
 			doh_h2_log(VERB_QUERY, hc, "write failed");
 			doh_h2_kill(hc, NETEVENT_CLOSED);
@@ -5350,7 +5805,8 @@ static int
 doh_h2_session_start(struct doh_h2_conn* hc)
 {
 	nghttp2_session_callbacks* cbs;
-	nghttp2_settings_entry iv[2];
+	nghttp2_option* opt;
+	nghttp2_settings_entry iv[3];
 	nghttp2_mem mem;
 	struct doh_query* doh, *next;
 	int r;
@@ -5375,19 +5831,61 @@ doh_h2_session_start(struct doh_h2_conn* hc)
 	nghttp2_session_callbacks_set_on_stream_close_callback(cbs,
 		doh_h2_on_stream_close);
 	nghttp2_session_callbacks_set_error_callback2(cbs, doh_h2_on_error);
-	/* nghttp2 copies the allocator */
-	r = nghttp2_session_client_new3(&hc->session, cbs, hc, NULL, &mem);
+	if(nghttp2_option_new(&opt) != 0) {
+		nghttp2_session_callbacks_del(cbs);
+		return 0;
+	}
+	/* the flood limits are set here, not left to the defaults of the
+	 * nghttp2 version at hand; the values are those of nghttp2 1.71.
+	 * Requests above the server's MAX_CONCURRENT_STREAMS wait in the
+	 * nghttp2 queue; before the server's SETTINGS arrive, at most
+	 * this many go out */
+	nghttp2_option_set_peer_max_concurrent_streams(opt, 100);
+	/* the request header block is small, :path from the config is
+	 * the only long field */
+	nghttp2_option_set_max_send_header_block_length(opt, 65536);
+	/* the HPACK encoder's table, whatever size the server allows */
+	nghttp2_option_set_max_deflate_dynamic_table_size(opt, 4096);
+	/* responses are copied out as they arrive, so nghttp2 sends
+	 * WINDOW_UPDATE itself */
+	nghttp2_option_set_no_auto_window_update(opt, 0);
+	/* PING and SETTINGS ACKs that wait unsent, as when the server
+	 * does not read its socket; above this the session ends with
+	 * NGHTTP2_ERR_FLOODED (before nghttp2 1.39.2 a fixed 10000) */
+#if defined(HAVE_DECL_NGHTTP2_OPTION_SET_MAX_OUTBOUND_ACK) && \
+	HAVE_DECL_NGHTTP2_OPTION_SET_MAX_OUTBOUND_ACK
+	nghttp2_option_set_max_outbound_ack(opt, 1000);
+#endif
+	/* entries in one SETTINGS frame; more end the session with
+	 * ENHANCE_YOUR_CALM (no limit before nghttp2 1.41.0) */
+#if defined(HAVE_DECL_NGHTTP2_OPTION_SET_MAX_SETTINGS) && \
+	HAVE_DECL_NGHTTP2_OPTION_SET_MAX_SETTINGS
+	nghttp2_option_set_max_settings(opt, 32);
+#endif
+	/* CONTINUATION frames in one header block (no limit before
+	 * nghttp2 1.61.0); the header list itself is limited by
+	 * DOH_H2_MAX_HEADER_LIST in doh_h2_on_header */
+#if defined(HAVE_DECL_NGHTTP2_OPTION_SET_MAX_CONTINUATIONS) && \
+	HAVE_DECL_NGHTTP2_OPTION_SET_MAX_CONTINUATIONS
+	nghttp2_option_set_max_continuations(opt, 8);
+#endif
+	/* nghttp2 copies the allocator and the options */
+	r = nghttp2_session_client_new3(&hc->session, cbs, hc, opt, &mem);
+	nghttp2_option_del(opt);
 	nghttp2_session_callbacks_del(cbs);
 	if(r != 0) {
 		hc->session = NULL;
 		return 0;
 	}
-	/* no server push; and no server initiated streams at all */
+	/* no server push; and no server initiated streams at all. The
+	 * header list size tells the server the limit of doh_h2_on_header */
 	iv[0].settings_id = NGHTTP2_SETTINGS_ENABLE_PUSH;
 	iv[0].value = 0;
 	iv[1].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
 	iv[1].value = 0;
-	if(nghttp2_submit_settings(hc->session, NGHTTP2_FLAG_NONE, iv, 2)
+	iv[2].settings_id = NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE;
+	iv[2].value = DOH_H2_MAX_HEADER_LIST;
+	if(nghttp2_submit_settings(hc->session, NGHTTP2_FLAG_NONE, iv, 3)
 		!= 0)
 		return 0;
 	hc->state = doh_h2_open;
@@ -5404,6 +5902,7 @@ static void
 doh_h2_fallback_h1(struct doh_h2_conn* hc, const char* alpn)
 {
 	struct outside_network* outnet = hc->outnet;
+	int h1;
 	if(verbosity >= VERB_QUERY) {
 		char m[128];
 		snprintf(m, sizeof(m), "ALPN '%s', no h2: use HTTP/1.1 for "
@@ -5411,9 +5910,15 @@ doh_h2_fallback_h1(struct doh_h2_conn* hc, const char* alpn)
 		doh_h2_log(VERB_QUERY, hc, m);
 	}
 	doh_h1_only_set(hc);
+	/* when the mark is set they go to HTTP/1.1, which is not another
+	 * HTTP/2 try; without it (out of memory) they come back to HTTP/2,
+	 * and the try counts, so that cannot repeat without end */
+	h1 = (rbtree_search(outnet->doh_h1_only, &hc->key) != NULL);
 	while(hc->q_first) {
 		struct doh_query* doh = hc->q_first;
 		doh_h2_detach(doh, 0);
+		if(h1 && doh->h2_tries > 0)
+			doh->h2_tries--;
 		/* dispatched from the done timer, after this connection
 		 * is freed and its slot is free again */
 		doh_done_add(outnet, doh, NETEVENT_NOERROR, 1);
@@ -5656,6 +6161,23 @@ doh_h2_ping_timer_cb(void* arg)
 	doh_h2_kill(hc, NETEVENT_TIMEOUT);
 }
 
+void
+doh_h2_write_timer_cb(void* arg)
+{
+	struct doh_h2_conn* hc = (struct doh_h2_conn*)arg;
+	if((hc->state != doh_h2_open && hc->state != doh_h2_draining) ||
+		hc->out_off >= hc->out_len)
+		return;
+	/* for max(https-upstream-connect-timeout, 1000) msec SSL_write
+	 * took none of the output: the server does not read. Its queries
+	 * fail and the iterator tries other servers; nghttp2 would only
+	 * queue more for it, up to DOH_H2_MEM_MAX */
+	log_addr(VERB_QUERY, "DNS-over-HTTPS h2 connection takes no output, "
+		"the server does not read, close it, to", &hc->key.addr,
+		hc->key.addrlen);
+	doh_h2_kill(hc, NETEVENT_TIMEOUT);
+}
+
 /** open a new connection to the server of the serviced query and put it
  * in the pool. It takes a DoH slot. Returns NULL on failure. */
 static struct doh_h2_conn*
@@ -5683,8 +6205,11 @@ doh_h2_conn_create(struct outside_network* outnet, struct serviced_query* sq)
 		doh_h2_read_timer_cb, hc);
 	hc->ping_timer = comm_timer_create(outnet->base,
 		doh_h2_ping_timer_cb, hc);
+	hc->write_timer = comm_timer_create(outnet->base,
+		doh_h2_write_timer_cb, hc);
 	if(!hc->key.tls_auth_name || !hc->outbuf || !hc->connect_timer ||
-		!hc->idle_timer || !hc->read_timer || !hc->ping_timer) {
+		!hc->idle_timer || !hc->read_timer || !hc->ping_timer ||
+		!hc->write_timer) {
 		log_err("DNS-over-HTTPS: out of memory");
 		goto fail;
 	}
@@ -5747,6 +6272,7 @@ fail:
 	comm_timer_delete(hc->idle_timer);
 	comm_timer_delete(hc->read_timer);
 	comm_timer_delete(hc->ping_timer);
+	comm_timer_delete(hc->write_timer);
 	free(hc->outbuf);
 	free(hc->key.tls_auth_name);
 	free(hc);
@@ -5761,7 +6287,8 @@ doh_h2_close_idle(struct outside_network* outnet)
 {
 	struct doh_h2_conn* hc;
 	for(hc = outnet->doh_h2_all; hc; hc = hc->all_next) {
-		if(hc->state == doh_h2_open && hc->num_queries == 0) {
+		if(hc->state == doh_h2_open && hc->num_queries == 0 &&
+			!doh_h2_has_waiter(hc)) {
 			doh_h2_close(hc, "idle, slot needed for another "
 				"server, close");
 			return 1;
@@ -5812,6 +6339,7 @@ doh_h2_get_mem(struct outside_network* outnet)
 		s += comm_timer_get_mem(hc->idle_timer);
 		s += comm_timer_get_mem(hc->read_timer);
 		s += comm_timer_get_mem(hc->ping_timer);
+		s += comm_timer_get_mem(hc->write_timer);
 	}
 	if(outnet->doh_h1_only)
 		s += outnet->doh_h1_only->count * (sizeof(struct doh_h1_only)
@@ -5851,12 +6379,15 @@ doh_h2_test_conn_new(struct outside_network* outnet,
 		doh_h2_read_timer_cb, hc);
 	hc->ping_timer = comm_timer_create(outnet->base,
 		doh_h2_ping_timer_cb, hc);
+	hc->write_timer = comm_timer_create(outnet->base,
+		doh_h2_write_timer_cb, hc);
 	if(!hc->key.tls_auth_name || !hc->connect_timer || !hc->idle_timer ||
-		!hc->read_timer || !hc->ping_timer) {
+		!hc->read_timer || !hc->ping_timer || !hc->write_timer) {
 		comm_timer_delete(hc->connect_timer);
 		comm_timer_delete(hc->idle_timer);
 		comm_timer_delete(hc->read_timer);
 		comm_timer_delete(hc->ping_timer);
+		comm_timer_delete(hc->write_timer);
 		free(hc->key.tls_auth_name);
 		free(hc);
 		return NULL;
@@ -5890,8 +6421,12 @@ int
 doh_h2_test_recv(struct doh_h2_conn* hc, const uint8_t* data, size_t len)
 {
 	nghttp2_ssize n;
-	if(hc->state == doh_h2_dead)
+	if(doh_h2_stale_kill(hc))
 		return 0;
+	if(!doh_h2_frame_scan(hc, data, len)) {
+		doh_h2_kill(hc, NETEVENT_CLOSED);
+		return 0;
+	}
 	n = nghttp2_session_mem_recv2(hc->session, data, len);
 	if(n < 0) {
 		doh_h2_kill(hc, NETEVENT_CLOSED);
@@ -5904,7 +6439,7 @@ doh_h2_test_recv(struct doh_h2_conn* hc, const uint8_t* data, size_t len)
 long
 doh_h2_test_send(struct doh_h2_conn* hc, const uint8_t** data)
 {
-	if(hc->state == doh_h2_dead || !hc->session)
+	if(doh_h2_stale_kill(hc) || !hc->session)
 		return 0;
 	return (long)nghttp2_session_mem_send2(hc->session, data);
 }
@@ -5938,15 +6473,78 @@ doh_h2_test_h1_only(struct outside_network* outnet,
 {
 	return doh_h1_only_check(outnet, sq);
 }
+
+int
+doh_h2_test_has_room(struct doh_h2_conn* hc)
+{
+	return doh_h2_has_room(hc);
+}
+
+void
+doh_h2_test_wait_add(struct doh_h2_conn* hc, struct doh_query* doh)
+{
+	doh_h2_wait_add(hc, doh);
+}
+
+int
+doh_h2_test_dispatch(struct doh_query* doh)
+{
+	return doh_dispatch(doh, 0);
+}
+
+void
+doh_h2_test_pool_remove(struct doh_h2_conn* hc)
+{
+	doh_h2_pool_remove(hc);
+}
+
+int
+doh_h2_test_full_new_conn(struct doh_h2_conn* hc, int slot)
+{
+	return doh_h2_full_new_conn(hc, slot);
+}
 #endif /* USE_DOH_UPSTREAM_H2 */
 
-/** true if the waiting query can start now: a free slot, or a pooled
- * HTTP/2 connection to its server */
+#ifdef USE_DOH_UPSTREAM_H2
+/** what doh_dispatch does with a query for the pooled HTTP/2 connection
+ * hc, which is full: 1 if it takes a free slot for a new connection,
+ * 0 if it waits for a stream on hc (doh_h2_room_freed) or a slot. Only
+ * DOH_H2_MAX_STREAMS, our own limit, leads to a new connection: a server
+ * that sets a lower MAX_CONCURRENT_STREAMS asks for no more streams, and
+ * each new connection would send up to 100 before its SETTINGS are
+ * known. A new connection replaces an open one in the pool; one that is
+ * still connecting is not replaced, the second connection would have
+ * the same pool key. At most DOH_H2_MAX_CONNS open connections to the
+ * server: one server that holds its streams cannot take every slot,
+ * and the response buffers for it stay bounded (DOH_H2_RESP_MAX each).
+ * The walk is over the connections, at most one per slot. */
+static int
+doh_h2_full_new_conn(struct doh_h2_conn* hc, int slot)
+{
+	struct doh_h2_conn* c;
+	int n = 0;
+	if(!slot || hc->state != doh_h2_open ||
+		hc->num_queries < DOH_H2_MAX_STREAMS)
+		return 0;
+	for(c = hc->outnet->doh_h2_all; c; c = c->all_next) {
+		if(c->state == doh_h2_open &&
+			doh_h2_key_cmp(&c->key, &hc->key) == 0)
+			n++;
+	}
+	return n < DOH_H2_MAX_CONNS;
+}
+#endif
+
+/** true if the query on the outnet wait list can leave it now: with a
+ * free slot, or for a server with a pooled HTTP/2 connection, where it
+ * attaches, takes a slot for a new connection, or goes to the wait list
+ * of that connection. It must agree with doh_dispatch(doh, 1), or
+ * doh_start_next puts a query back on the outnet wait list that it then
+ * finds again, without end */
 static int
 doh_can_start(struct outside_network* outnet, struct doh_query* doh)
 {
-	if(outnet->doh_num_active < outnet->num_tcp)
-		return 1;
+	int slot = outnet->doh_num_active < outnet->num_tcp;
 #ifdef USE_DOH_UPSTREAM_H2
 	if(!doh_h1_only_check(outnet, doh->sq) &&
 		doh_h2_pool_find(outnet, doh->sq))
@@ -5954,14 +6552,18 @@ doh_can_start(struct outside_network* outnet, struct doh_query* doh)
 #else
 	(void)doh;
 #endif
-	return 0;
+	return slot;
 }
 
 /** start a doh query: on the pooled HTTP/2 connection to its server, on
- * a new connection when a slot is free, else on the wait list. With
- * HTTP/1.1 (no h2 support, or an h1-only server) every query takes a
- * slot. from_wait: the query comes from the wait list, other waiters
- * do not go first. Returns 0 on failure. */
+ * a new connection when a slot is free, else on the outnet wait list.
+ * When the pooled connection is full (doh_h2_has_room), the query waits
+ * for a stream on the wait list of that connection, or a new connection
+ * takes its place in the pool (doh_h2_full_new_conn); so the outnet wait
+ * list only has queries that need a slot. With HTTP/1.1 (no h2 support,
+ * or an h1-only server) every query takes a slot. from_wait: the query
+ * comes from a wait list, the queries that wait there do not go first.
+ * Returns 0 on failure. */
 static int
 doh_dispatch(struct doh_query* doh, int from_wait)
 {
@@ -5973,6 +6575,21 @@ doh_dispatch(struct doh_query* doh, int from_wait)
 #ifdef USE_DOH_UPSTREAM_H2
 	if(!doh_h1_only_check(outnet, doh->sq)) {
 		struct doh_h2_conn* hc = doh_h2_pool_find(outnet, doh->sq);
+		if(hc && (!doh_h2_has_room(hc) ||
+			(!from_wait && hc->w_first))) {
+			if(!doh_h2_full_new_conn(hc, slot)) {
+				doh_h2_wait_add(hc, doh);
+				return 1;
+			}
+			/* its streams finish there; it closes when it
+			 * has none left (doh_h2_after_io). The queries
+			 * that wait for it go to the new one, from the
+			 * outnet wait list (doh_h2_pool_remove) */
+			doh_h2_log(VERB_QUERY, hc, "full, more queries go to "
+				"a new connection");
+			doh_h2_pool_remove(hc);
+			hc = NULL;
+		}
 		if(!hc && slot) {
 			hc = doh_h2_conn_create(outnet, doh->sq);
 			if(!hc)
@@ -5990,6 +6607,9 @@ doh_dispatch(struct doh_query* doh, int from_wait)
 	if(outnet->doh_num_active >= outnet->num_tcp)
 		(void)doh_h2_close_idle(outnet);
 #endif
+	/* a slot is free, the queries before it start first; make sure
+	 * that a start run comes */
+	doh_schedule_start(outnet);
 	return 1;
 }
 
@@ -6060,14 +6680,7 @@ serviced_doh_send(struct serviced_query* sq, sldns_buffer* buff)
 	 * recommends, and this path never assigns one */
 	serviced_encode(sq, buff, vs != -1);
 	sq->last_sent_time = *outnet->now_tv;
-	/* the same timeout as DNS-over-TLS, capped so that a query never
-	 * waits more than twice the tcp-auth-query-timeout */
-	timeout = rtt;
-	if(rtt >= UNKNOWN_SERVER_NICENESS &&
-		rtt < outnet->tcp_auth_query_timeout)
-		timeout = outnet->tcp_auth_query_timeout;
-	if(timeout > 2*outnet->tcp_auth_query_timeout)
-		timeout = 2*outnet->tcp_auth_query_timeout;
+	timeout = doh_query_timeout(rtt, outnet->tcp_auth_query_timeout);
 
 	doh = (struct doh_query*)calloc(1, sizeof(*doh));
 	if(!doh) {
@@ -6077,9 +6690,8 @@ serviced_doh_send(struct serviced_query* sq, sldns_buffer* buff)
 	doh->outnet = outnet;
 	doh->age = -1;
 	reqsize = sldns_buffer_limit(buff) + 512 + strlen(sq->tls_auth_name) +
-		strlen(sq->https_path) + ((outnet->cfg &&
-		outnet->cfg->http_user_agent)?
-		strlen(outnet->cfg->http_user_agent):0);
+		strlen(sq->https_path) + (outnet->doh_user_agent?
+		strlen(outnet->doh_user_agent):0);
 	doh->req = sldns_buffer_new(reqsize);
 	doh->timer = comm_timer_create(outnet->base, doh_timer_cb, doh);
 	doh->connect_timer = comm_timer_create(outnet->base,
@@ -6100,7 +6712,7 @@ serviced_doh_send(struct serviced_query* sq, sldns_buffer* buff)
 		(int)ntohs(((struct sockaddr_in*)&sq->addr)->sin_port),
 		sq->https_path,
 		sldns_buffer_begin(buff), sldns_buffer_limit(buff),
-		outnet->cfg)) {
+		outnet->doh_user_agent)) {
 		log_err("DNS-over-HTTPS: could not build the request for "
 			"https://%s%s", sq->tls_auth_name, sq->https_path);
 		comm_timer_delete(doh->timer);

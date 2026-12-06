@@ -1289,6 +1289,17 @@ int cfg_count_numbers(const char* str);
 int cfg_parse_memsize(const char* str, size_t* res);
 
 /**
+ * Check that a string can be an HTTP header field value, such as the
+ * http-user-agent: no control bytes, so no CR or LF (RFC 9110 section
+ * 5.5). Visible ASCII, space, tab and bytes from 0x80 are allowed,
+ * but no space or tab at the start or the end.
+ * @param str: the string.
+ * @return false if it has a control byte, or a leading or trailing
+ *	space or tab.
+ */
+int cfg_http_field_value_ok(const char* str);
+
+/**
  * Parse nsid from string into binary nsid. nsid is either a hexadecimal
  * string or an ascii string prepended with ascii_ in which case the
  * characters after ascii_ are simply copied.
