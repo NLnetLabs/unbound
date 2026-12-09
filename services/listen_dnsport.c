@@ -4562,7 +4562,7 @@ doq_acked_stream_data_offset_cb(ngtcp2_conn* ATTR_UNUSED(conn),
 	/* Acked the data from [offset .. offset+datalen). */
 	if(stream->is_closed)
 		return 0;
-	if(offset+datalen >= stream->outlen) {
+	if(offset+datalen >= (uint64_t)stream->outlen + 2 /* tcplength */) {
 		doq_stream_remove_in_buffer(stream,
 			doq_conn->doq_socket->table);
 		doq_stream_remove_out_buffer(stream,
