@@ -1,0 +1,134 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+
+adblock:
+	name: "list1.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_protect.list
+TEMPFILE_CONTENTS adblock_protect.list
+! rules that match names the config uses; they must not block them
+||corp.adtest^
+||dns.provider.adtest^
+! a rule for a name the config does not use: it blocks
+||other.adtest^
+TEMPFILE_END
+
+; names under a forward-zone are never blocked
+forward-zone:
+	name: "corp.adtest."
+	forward-addr: 216.0.0.2
+; the TLS name of a forwarder is never blocked
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1@53#dns.provider.adtest
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: names of the config (forward-zone, forwarder name) are not blocked
+
+RANGE_BEGIN 0 1000
+	ADDRESS 216.0.0.2
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.corp.adtest. IN A
+SECTION ANSWER
+www.corp.adtest. 3600 IN A 10.1.1.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+corp.adtest. IN A
+SECTION ANSWER
+corp.adtest. 3600 IN A 10.1.1.2
+ENTRY_END
+RANGE_END
+
+RANGE_BEGIN 0 1000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+dns.provider.adtest. IN A
+SECTION ANSWER
+dns.provider.adtest. 3600 IN A 10.1.1.4
+ENTRY_END
+RANGE_END
+
+; a name under the forward-zone
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.corp.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.corp.adtest. IN A
+SECTION ANSWER
+www.corp.adtest. 3600 IN A 10.1.1.1
+ENTRY_END
+
+; the forward-zone name itself
+STEP 3 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+corp.adtest. IN A
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+corp.adtest. IN A
+SECTION ANSWER
+corp.adtest. 3600 IN A 10.1.1.2
+ENTRY_END
+
+; the TLS name of the forwarder
+STEP 5 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+dns.provider.adtest. IN A
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+dns.provider.adtest. IN A
+SECTION ANSWER
+dns.provider.adtest. 3600 IN A 10.1.1.4
+ENTRY_END
+
+; a name the config does not use is blocked
+STEP 7 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.other.adtest. IN A
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.other.adtest. IN A
+SECTION ANSWER
+www.other.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+SCENARIO_END

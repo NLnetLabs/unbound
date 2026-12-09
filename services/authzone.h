@@ -84,6 +84,9 @@ struct auth_zones {
 	/** rw lock for rpz linked list, needed when iterating or editing linked
 	 * list. */
 	lock_rw_type rpz_lock;
+	/** the adblock engine, with the lists of the adblock: zones, or
+	 * NULL when there are none. It has its own lock. */
+	struct adblock* adblock;
 };
 
 /**
@@ -127,6 +130,20 @@ struct auth_zone {
 	int zone_is_slave;
 	/** store etag */
 	char etag[128];
+	/** the zonefile as written after the download with that etag (its
+	 * size and modification time): read back unchanged, it is still the
+	 * content the etag names */
+	off_t etag_size;
+	time_t etag_mtime;
+	/** the zone carries an adblock filter list (adblock: clause); it is
+	 * never served or consulted, its content goes to az->adblock */
+	int isadblock;
+	/** for an adblock zone: the engine its list goes to (that of the
+	 * auth_zones it is in) */
+	struct adblock* adblock_engine;
+	/** for an adblock zone: how far a list from its url is trusted,
+	 * enum adb_trust */
+	int adblock_trust;
 	/** for downstream: this zone answers queries towards the downstream
 	 * clients */
 	int for_downstream;
@@ -302,6 +319,8 @@ struct auth_xfer {
 	int max_transfer_time;
 	/** the zone is an rpz zone */
 	int is_rpz;
+	/** the zone carries an adblock list (copy of auth_zone isadblock) */
+	int isadblock;
 	/** the number of IXFRs since the last full transfer. */
 	int num_ixfrs;
 };
@@ -323,6 +342,9 @@ struct auth_nextprobe {
 
 	/** increasing backoff for failures */
 	time_t backoff;
+	/** the last transfer's content was refused (an adblock list that
+	 * failed its checks): wait the retry time, also without a zone */
+	int refused_wait;
 	/** Timeout for next probe (for SOA) */
 	time_t next_probe;
 	/** timeout callback for next_probe or expiry(if that is sooner).
@@ -404,6 +426,10 @@ struct auth_transfer {
 	struct auth_chunk* chunks_last;
 	/** running total of bytes held in chunks_first..chunks_last */
 	size_t chunks_total;
+	/** the transferred content was refused (an adblock list that
+	 * failed its checks); the other addresses of the master are not
+	 * tried, the next try is after the retry time */
+	int content_refused;
 	/** start time of the transfer */
 	struct timeval start_time;
 
@@ -504,6 +530,9 @@ struct auth_chunk {
 	uint8_t* data;
 	/** length of allocated data */
 	size_t len;
+	/** for http data: allocated size of data, len of it is in use;
+	 * 0 when the data is exactly len */
+	size_t cap;
 };
 
 /**

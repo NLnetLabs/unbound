@@ -223,6 +223,7 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_ITER_SCRUB_PROMISCUOUS VAR_LOG_THREAD_ID
 %token VAR_HARDEN_CNAME_FOLLOW VAR_ITER_SCRUB_GLUE_COUNT VAR_DELEGPT_MAX_ADDR
 %token VAR_DELEGPT_MAX_NS
+%token VAR_ADBLOCK VAR_ADBLOCK_LOG VAR_ADBLOCK_TTL VAR_ADBLOCK_TRUST
 
 %%
 toplevelvars: /* empty */ | toplevelvars toplevelvar ;
@@ -231,7 +232,8 @@ toplevelvar: serverstart contents_server | stub_clause |
 	rcstart contents_rc | dtstart contents_dt | view_clause |
 	dnscstart contents_dnsc | cachedbstart contents_cachedb |
 	ipsetstart contents_ipset | authstart contents_auth |
-	rpzstart contents_rpz | dynlibstart contents_dl |
+	rpzstart contents_rpz | adblockstart contents_adblock |
+	dynlibstart contents_dl |
 	force_toplevel
 	;
 force_toplevel: VAR_FORCE_TOPLEVEL
@@ -359,6 +361,7 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_tcp_reuse_timeout | server_tcp_auth_query_timeout |
 	server_quic_port | server_quic_size |
 	server_interface_automatic_ports | server_ede |
+	server_adblock_log | server_adblock_ttl |
 	server_dns_error_reporting | server_allow_proxy |
 	server_proxy_protocol_port | server_statistics_inhibit_zero |
 	server_harden_unknown_additional | server_disable_edns_do |
@@ -580,6 +583,48 @@ content_rpz: auth_name | auth_zonefile | rpz_tag | auth_master | auth_url |
 	   auth_allow_notify | rpz_action_override | rpz_cname_override |
 	   rpz_log | rpz_log_name | rpz_signal_nxdomain_ra | auth_for_downstream |
 	   auth_max_transfer_size | auth_max_transfer_time
+	;
+adblockstart: VAR_ADBLOCK
+	{
+		struct config_auth* s;
+		OUTYY(("\nP(adblock:)\n"));
+		cfg_parser->started_toplevel = 1;
+		s = (struct config_auth*)calloc(1, sizeof(struct config_auth));
+		if(s) {
+			s->next = cfg_parser->cfg->auths;
+			cfg_parser->cfg->auths = s;
+			/* an adblock list is carried by an auth zone that
+			 * is never served or consulted */
+			s->for_downstream = 0;
+			s->for_upstream = 0;
+			s->fallback_enabled = 0;
+			s->isadblock = 1;
+			s->adblock_trust = 1; /* partial */
+			/* capped to ADBLOCK_MAX_BYTES when the zone is made */
+			s->max_transfer_size = 0;
+			s->max_transfer_time = 0;
+		} else {
+			yyerror("out of memory");
+		}
+	}
+	;
+contents_adblock: contents_adblock content_adblock
+	| ;
+content_adblock: auth_name | auth_zonefile | auth_url |
+	auth_max_transfer_size | auth_max_transfer_time | adblock_trust
+	;
+adblock_trust: VAR_ADBLOCK_TRUST STRING_ARG
+	{
+		OUTYY(("P(adblock_trust:%s)\n", $2));
+		if(strcmp($2, "full") == 0)
+			cfg_parser->cfg->auths->adblock_trust = 0;
+		else if(strcmp($2, "partial") == 0)
+			cfg_parser->cfg->auths->adblock_trust = 1;
+		else if(strcmp($2, "domains") == 0)
+			cfg_parser->cfg->auths->adblock_trust = 2;
+		else	yyerror("expected full, partial or domains");
+		free($2);
+	}
 	;
 server_num_threads: VAR_NUM_THREADS STRING_ARG
 	{
@@ -3102,6 +3147,24 @@ server_ede: VAR_EDE STRING_ARG
 		if(strcmp($2, "yes") != 0 && strcmp($2, "no") != 0)
 			yyerror("expected yes or no.");
 		else cfg_parser->cfg->ede = (strcmp($2, "yes")==0);
+		free($2);
+	}
+	;
+server_adblock_log: VAR_ADBLOCK_LOG STRING_ARG
+	{
+		OUTYY(("P(server_adblock_log:%s)\n", $2));
+		if(strcmp($2, "yes") != 0 && strcmp($2, "no") != 0)
+			yyerror("expected yes or no.");
+		else cfg_parser->cfg->adblock_log = (strcmp($2, "yes")==0);
+		free($2);
+	}
+	;
+server_adblock_ttl: VAR_ADBLOCK_TTL STRING_ARG
+	{
+		OUTYY(("P(server_adblock_ttl:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else cfg_parser->cfg->adblock_ttl = atoi($2);
 		free($2);
 	}
 	;

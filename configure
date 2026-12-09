@@ -923,6 +923,7 @@ enable_tfo_server
 with_libevent
 with_libexpat
 with_libhiredis
+with_libpcre2
 with_libnghttp2
 with_libngtcp2
 enable_static_exe
@@ -1713,6 +1714,8 @@ Optional Packages:
                           outgoing port ranges.
   --with-libexpat=path    specify explicit path for libexpat.
   --with-libhiredis=path  specify explicit path for libhiredis.
+  --with-libpcre2=path    use libpcre2-8 for the regex rules of adblock:
+                          lists, optionally with its path.
   --with-libnghttp2=path  specify explicit path for libnghttp2.
   --with-libngtcp2=path   specify explicit path for libngtcp2, for QUIC.
   --with-dnstap-socket-path=pathname
@@ -22560,6 +22563,44 @@ else $as_nop
 fi
 printf "%s\n" "#define HAVE_DECL_REDISCONNECT $ac_have_decl" >>confdefs.h
 
+fi
+
+# pcre2, for the regex rules of adblock: lists
+
+# Check whether --with-libpcre2 was given.
+if test ${with_libpcre2+y}
+then :
+  withval=$with_libpcre2;
+else $as_nop
+   withval="no"
+fi
+
+found_libpcre2="no"
+if test x_$withval = x_yes -o x_$withval != x_no; then
+   { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for libpcre2-8" >&5
+printf %s "checking for libpcre2-8... " >&6; }
+   if test x_$withval = x_ -o x_$withval = x_yes; then
+            withval="/usr/local /opt/local /usr/lib /usr/pkg /usr/sfw /usr /opt/homebrew"
+   fi
+   for dir in $withval ; do
+            if test -f "$dir/include/pcre2.h"; then
+		found_libpcre2="yes"
+												if test "$dir" != "/usr"; then
+                    CPPFLAGS="-I$dir/include $CPPFLAGS"
+		    LDFLAGS="-L$dir/lib $LDFLAGS"
+		fi
+		{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: found in $dir" >&5
+printf "%s\n" "found in $dir" >&6; }
+
+printf "%s\n" "#define HAVE_PCRE2 1" >>confdefs.h
+
+		LIBS="$LIBS -lpcre2-8"
+                break;
+            fi
+    done
+    if test x_$found_libpcre2 != x_yes; then
+	as_fn_error $? "Could not find libpcre2-8, pcre2.h" "$LINENO" 5
+    fi
 fi
 
 # nghttp2

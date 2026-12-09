@@ -288,6 +288,27 @@ struct comm_point {
 	size_t http_stored;
 	/** http Entity-Tag */
 	char etag[128];
+	/** http client: the status line has been checked */
+	int http_status_ok;
+	/** http client: in the header block of an interim 1xx response */
+	int http_in_1xx;
+	/** http client: a Content-Length header has been seen, with this
+	 * value */
+	int http_cl_seen;
+	/** http client: the value of the first Content-Length header */
+	long long http_cl;
+	/** http client: the body has neither Content-Length nor chunked
+	 * encoding and ends when the server closes the connection (RFC 9112
+	 * section 6.3); for TLS only a close_notify ends it */
+	int http_close_delim;
+	/** http client: part of the body was handed to the callback already */
+	int http_body_seen;
+	/** http client: the request carried If-None-Match, so a 304 Not
+	 * Modified answer is accepted */
+	int http_etag_sent;
+	/** http client: the answer was 304 Not Modified, the NETEVENT_DONE
+	 * callback has no body */
+	int http_not_modified;
 	/* -------- HTTP/2 ------- */
 	/** http2 session */
 	struct http2_session* h2_session;

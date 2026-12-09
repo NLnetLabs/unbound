@@ -1,0 +1,406 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+
+; A list that is downloaded (url:) or read from its zonefile is checked
+; before it is used. A list that fails a check is refused as a whole,
+; so a hacked or broken list source cannot break resolution. Each list
+; below fails one check that applies to every list (content, garbage,
+; cost); its probe rule must have no effect. The good list is used.
+adblock:
+	name: "good.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_refused_good.list
+TEMPFILE_CONTENTS adblock_refused_good.list
+! a list that passes the checks
+||good.blocked.adtest^
+! a regex that is cheap on any name
+/^good-rx[0-9]+\.adtest$/
+TEMPFILE_END
+; The canary checks (a rule that blocks a whole top-level domain, every
+; name, example.com or a documentation address) are for downloaded lists
+; that are not fully trusted (trust: partial or domains); a zonefile-only
+; list is the operator's own and is not judged by them. They are in the
+; unit tests (testcode/unitadblock.c).
+; refused: an HTML page (a captive portal or error page)
+adblock:
+	name: "bad-html.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_refused_bad-html.list
+TEMPFILE_CONTENTS adblock_refused_bad-html.list
+<!DOCTYPE html>
+<html><head><title>Login</title></head>
+<body>
+||probe6.blocked.adtest^
+</body></html>
+TEMPFILE_END
+; refused: JSON content
+adblock:
+	name: "bad-json.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_refused_bad-json.list
+TEMPFILE_CONTENTS adblock_refused_bad-json.list
+{"rules": [
+"||probe7.blocked.adtest^",
+"||x.adtest^"
+]}
+TEMPFILE_END
+; refused: mostly lines that are not filter rules
+adblock:
+	name: "bad-garbage.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_refused_bad-garbage.list
+TEMPFILE_CONTENTS adblock_refused_bad-garbage.list
+||probe8.blocked.adtest^
+||junk0.adtest^$no-such-modifier
+||junk1.adtest^$no-such-modifier
+||junk2.adtest^$no-such-modifier
+||junk3.adtest^$no-such-modifier
+TEMPFILE_END
+; refused: a regex that backtracks to its limit on a crafted name (a
+; client could make every query slow)
+adblock:
+	name: "bad-backtrack.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_refused_bad-backtrack.list
+TEMPFILE_CONTENTS adblock_refused_bad-backtrack.list
+||probe9.blocked.adtest^
+/(a|aa)+$/
+TEMPFILE_END
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: lists that fail the checks are refused, the good one is used
+
+RANGE_BEGIN 0 1000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+SECTION ANSWER
+probe9.blocked.adtest. 3600 IN A 10.0.0.9
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe1.blocked.adtest. IN A
+SECTION ANSWER
+probe1.blocked.adtest. 3600 IN A 10.0.0.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe2.blocked.adtest. IN A
+SECTION ANSWER
+probe2.blocked.adtest. 3600 IN A 10.0.0.2
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe3.blocked.adtest. IN A
+SECTION ANSWER
+probe3.blocked.adtest. 3600 IN A 10.0.0.3
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe4.blocked.adtest. IN A
+SECTION ANSWER
+probe4.blocked.adtest. 3600 IN A 10.0.0.4
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe5.blocked.adtest. IN A
+SECTION ANSWER
+probe5.blocked.adtest. 3600 IN A 10.0.0.5
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe6.blocked.adtest. IN A
+SECTION ANSWER
+probe6.blocked.adtest. 3600 IN A 10.0.0.6
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe7.blocked.adtest. IN A
+SECTION ANSWER
+probe7.blocked.adtest. 3600 IN A 10.0.0.7
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe8.blocked.adtest. IN A
+SECTION ANSWER
+probe8.blocked.adtest. 3600 IN A 10.0.0.8
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.passes.com. IN A
+SECTION ANSWER
+www.passes.com. 3600 IN A 10.0.1.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com. 3600 IN A 10.0.1.2
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe.adtest. IN A
+SECTION ANSWER
+probe.adtest. 3600 IN A 10.0.1.3
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. IN A
+SECTION ANSWER
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. 3600 IN A 10.0.1.4
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe.adtest. IN AAAA
+SECTION ANSWER
+probe.adtest. 3600 IN AAAA 2001:db8::1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+docip.adtest. IN A
+SECTION ANSWER
+docip.adtest. 3600 IN A 192.0.2.1
+ENTRY_END
+RANGE_END
+
+; the good list is used
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+good.blocked.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+good.blocked.adtest. IN A
+SECTION ANSWER
+good.blocked.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; list bad-html (an HTML page (a captive portal or error page)) is refused: its probe rule does nothing
+STEP 60 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+probe6.blocked.adtest. IN A
+ENTRY_END
+STEP 61 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe6.blocked.adtest. IN A
+SECTION ANSWER
+probe6.blocked.adtest. 3600 IN A 10.0.0.6
+ENTRY_END
+
+; list bad-json (JSON content) is refused: its probe rule does nothing
+STEP 70 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+probe7.blocked.adtest. IN A
+ENTRY_END
+STEP 71 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe7.blocked.adtest. IN A
+SECTION ANSWER
+probe7.blocked.adtest. 3600 IN A 10.0.0.7
+ENTRY_END
+
+; list bad-garbage (mostly lines that are not filter rules) is refused: its probe rule does nothing
+STEP 80 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+probe8.blocked.adtest. IN A
+ENTRY_END
+STEP 81 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe8.blocked.adtest. IN A
+SECTION ANSWER
+probe8.blocked.adtest. 3600 IN A 10.0.0.8
+ENTRY_END
+
+; list bad-regex (a backtracking regex) is refused: its probe rule does
+; nothing
+STEP 86 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+ENTRY_END
+STEP 87 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+SECTION ANSWER
+probe9.blocked.adtest. 3600 IN A 10.0.0.9
+ENTRY_END
+
+; names under .com are not blocked (||com^ refused)
+STEP 90 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.passes.com. IN A
+ENTRY_END
+STEP 91 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.passes.com. IN A
+SECTION ANSWER
+www.passes.com. 3600 IN A 10.0.1.1
+ENTRY_END
+
+; example.com is not blocked (||example.com^ refused)
+STEP 100 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.example.com. IN A
+ENTRY_END
+STEP 101 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com. 3600 IN A 10.0.1.2
+ENTRY_END
+
+; an unlisted name is not blocked (*$dnstype=A and /./ refused)
+STEP 110 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+probe.adtest. IN A
+ENTRY_END
+STEP 111 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe.adtest. IN A
+SECTION ANSWER
+probe.adtest. 3600 IN A 10.0.1.3
+ENTRY_END
+
+; an AAAA answer with a documentation address passes
+STEP 120 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+probe.adtest. IN AAAA
+ENTRY_END
+STEP 121 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe.adtest. IN AAAA
+SECTION ANSWER
+probe.adtest. 3600 IN AAAA 2001:db8::1
+ENTRY_END
+
+; an A answer with a documentation address passes (||192.0.2.1^ refused)
+STEP 130 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+docip.adtest. IN A
+ENTRY_END
+STEP 131 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+docip.adtest. IN A
+SECTION ANSWER
+docip.adtest. 3600 IN A 192.0.2.1
+ENTRY_END
+
+; the backtracking regex does not match (as in RE2) and does not hang
+STEP 140 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. IN A
+ENTRY_END
+STEP 141 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. IN A
+SECTION ANSWER
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. 3600 IN A 10.0.1.4
+ENTRY_END
+
+SCENARIO_END

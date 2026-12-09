@@ -86,6 +86,7 @@
 #include "services/view.h"
 #include "services/modstack.h"
 #include "services/authzone.h"
+#include "adblock/adblock.h"
 #include "util/module.h"
 #include "util/random.h"
 #include "util/tube.h"
@@ -1097,6 +1098,13 @@ daemon_fork(struct daemon* daemon)
 	if(!auth_zones_apply_cfg(daemon->env->auth_zones, daemon->cfg, 1, 1,
 		&daemon->use_rpz, daemon->env, &daemon->mods))
 		fatal_exit("auth_zones could not be setup");
+	/* names in local zones are never blocked by adblock lists */
+	if(daemon->env->auth_zones->adblock) {
+		daemon->env->auth_zones->adblock->lz = daemon->local_zones;
+		daemon->env->auth_zones->adblock->views = daemon->env->views;
+		daemon->env->auth_zones->adblock->fwds = daemon->env->fwds;
+		daemon->env->auth_zones->adblock->hints = daemon->env->hints;
+	}
 
 	/* Set-up EDNS strings */
 	if(!edns_strings_apply_cfg(daemon->env->edns_strings, daemon->cfg))

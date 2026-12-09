@@ -522,6 +522,9 @@ struct module_env {
 	struct comm_timer* probe_timer;
 	/** auth zones */
 	struct auth_zones* auth_zones;
+	/** per-thread scratch for the regex rules of adblock lists, made
+	 * when first needed (adblock/adb_regex.h) */
+	struct adb_regex_scratch* adblock_scratch;
 	/** Mapping of forwarding zones to targets.
 	 * iterator forwarder information. */
 	struct iter_forwards* fwds;

@@ -1,0 +1,367 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	access-control: 127.0.0.0/8 allow_snoop
+
+adblock:
+	name: "list1.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_answer.list
+TEMPFILE_CONTENTS adblock_answer.list
+! answer checks: CNAME targets and addresses
+||tracker.blocked.adtest^
+||1.2.3.4^
+/^188\.42\.84\./
+@@||allowed.adtest^
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: answer checks (CNAME cloaking, addresses), also from the cache
+
+; Every upstream answer is given by a REPLY step, so a query that is
+; not answered from the cache leaves an unanswered pending query and
+; fails the test.
+
+; CNAME cloaking: the name is not listed, its CNAME target is
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.cloak.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+www.cloak.adtest. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.cloak.adtest. IN A
+SECTION ANSWER
+www.cloak.adtest. 3600 IN CNAME tracker.blocked.adtest.
+tracker.blocked.adtest. 3600 IN A 5.6.7.8
+ENTRY_END
+; (harden-cname-follow, the default, asks for the target again; this
+; internal query is not blocked, it is not a client query)
+STEP 4 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+tracker.blocked.adtest. IN A
+ENTRY_END
+STEP 5 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+tracker.blocked.adtest. IN A
+SECTION ANSWER
+tracker.blocked.adtest. 3600 IN A 5.6.7.8
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.cloak.adtest. IN A
+SECTION ANSWER
+www.cloak.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; the same query again is answered from the cache, and still blocked
+STEP 7 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.cloak.adtest. IN A
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.cloak.adtest. IN A
+SECTION ANSWER
+www.cloak.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; and without RD (answer_norec_from_cache), still blocked
+STEP 9 QUERY
+ENTRY_BEGIN
+SECTION QUESTION
+www.cloak.adtest. IN A
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RA NOERROR
+SECTION QUESTION
+www.cloak.adtest. IN A
+SECTION ANSWER
+www.cloak.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; an A answer with a blocked address: ||1.2.3.4^
+STEP 11 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ip.adtest. IN A
+ENTRY_END
+STEP 12 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+ip.adtest. IN A
+ENTRY_END
+STEP 13 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ip.adtest. IN A
+SECTION ANSWER
+ip.adtest. 3600 IN A 1.2.3.4
+ENTRY_END
+STEP 14 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ip.adtest. IN A
+SECTION ANSWER
+ip.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; an address that only contains the blocked one is not blocked
+STEP 21 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ip2.adtest. IN A
+ENTRY_END
+STEP 22 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+ip2.adtest. IN A
+ENTRY_END
+STEP 23 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ip2.adtest. IN A
+SECTION ANSWER
+ip2.adtest. 3600 IN A 11.2.3.4
+ENTRY_END
+STEP 24 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ip2.adtest. IN A
+SECTION ANSWER
+ip2.adtest. 3600 IN A 11.2.3.4
+ENTRY_END
+
+; an A answer with an address a regex rule blocks: /^188\.42\.84\./
+STEP 31 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+re.adtest. IN A
+ENTRY_END
+STEP 32 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+re.adtest. IN A
+ENTRY_END
+STEP 33 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+re.adtest. IN A
+SECTION ANSWER
+re.adtest. 3600 IN A 188.42.84.7
+ENTRY_END
+STEP 34 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+re.adtest. IN A
+SECTION ANSWER
+re.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; an AAAA answer with an IPv4-mapped address is checked as dotted IPv4
+STEP 41 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v6.adtest. IN AAAA
+ENTRY_END
+STEP 42 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+v6.adtest. IN AAAA
+ENTRY_END
+STEP 43 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v6.adtest. IN AAAA
+SECTION ANSWER
+v6.adtest. 3600 IN AAAA ::ffff:1.2.3.4
+ENTRY_END
+STEP 44 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v6.adtest. IN AAAA
+SECTION ANSWER
+v6.adtest. 10 IN AAAA ::
+ENTRY_END
+
+; an HTTPS answer with a blocked ipv4hint: empty answer
+STEP 51 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+h.adtest. IN HTTPS
+ENTRY_END
+STEP 52 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+h.adtest. IN HTTPS
+ENTRY_END
+STEP 53 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+h.adtest. IN HTTPS
+SECTION ANSWER
+h.adtest. 3600 IN HTTPS 1 . alpn=h2 ipv4hint=1.2.3.4
+ENTRY_END
+STEP 54 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+h.adtest. IN HTTPS
+ENTRY_END
+
+; an exception on the query name skips the answer check: the CNAME
+; target is blocked, the answer passes unchanged
+STEP 61 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.allowed.adtest. IN A
+ENTRY_END
+STEP 62 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+www.allowed.adtest. IN A
+ENTRY_END
+STEP 63 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.allowed.adtest. IN A
+SECTION ANSWER
+www.allowed.adtest. 3600 IN CNAME x.tracker.blocked.adtest.
+x.tracker.blocked.adtest. 3600 IN A 1.2.3.4
+ENTRY_END
+STEP 64 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+x.tracker.blocked.adtest. IN A
+ENTRY_END
+STEP 65 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+x.tracker.blocked.adtest. IN A
+SECTION ANSWER
+x.tracker.blocked.adtest. 3600 IN A 1.2.3.4
+ENTRY_END
+STEP 66 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.allowed.adtest. IN A
+SECTION ANSWER
+www.allowed.adtest. 3600 IN CNAME x.tracker.blocked.adtest.
+x.tracker.blocked.adtest. 3600 IN A 1.2.3.4
+ENTRY_END
+
+; and again from the cache
+STEP 67 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.allowed.adtest. IN A
+ENTRY_END
+STEP 68 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.allowed.adtest. IN A
+SECTION ANSWER
+www.allowed.adtest. 3600 IN CNAME x.tracker.blocked.adtest.
+x.tracker.blocked.adtest. 3600 IN A 1.2.3.4
+ENTRY_END
+
+; the CNAME target itself, asked directly, is blocked by its name
+; (answered at once, no upstream query)
+STEP 71 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+tracker.blocked.adtest. IN A
+ENTRY_END
+STEP 72 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+tracker.blocked.adtest. IN A
+SECTION ANSWER
+tracker.blocked.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+SCENARIO_END

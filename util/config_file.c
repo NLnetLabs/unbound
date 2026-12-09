@@ -424,6 +424,8 @@ config_create(void)
 	cfg->ipset_name_v6 = NULL;
 #endif
 	cfg->ede = 0;
+	cfg->adblock_log = 0;
+	cfg->adblock_ttl = 10;
 	cfg->ede_serve_expired = 0;
 	cfg->dns_error_reporting = 0;
 	cfg->iter_scrub_ns = 20;
@@ -786,6 +788,8 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	{ IS_NUMBER_OR_ZERO; cfg->serve_expired_reply_ttl = atoi(val); SERVE_EXPIRED_REPLY_TTL=(time_t)cfg->serve_expired_reply_ttl;}
 	else S_NUMBER_OR_ZERO("serve-expired-client-timeout:", serve_expired_client_timeout)
 	else S_YNO("ede:", ede)
+	else S_YNO("adblock-log:", adblock_log)
+	else S_NUMBER_OR_ZERO("adblock-ttl:", adblock_ttl)
 	else S_YNO("ede-serve-expired:", ede_serve_expired)
 	else S_YNO("dns-error-reporting:", dns_error_reporting)
 	else S_NUMBER_NONZERO("iter-scrub-ns:", iter_scrub_ns)
@@ -1273,6 +1277,8 @@ config_get_option(struct config_file* cfg, const char* opt,
 	else O_DEC(opt, "serve-expired-reply-ttl", serve_expired_reply_ttl)
 	else O_DEC(opt, "serve-expired-client-timeout", serve_expired_client_timeout)
 	else O_YNO(opt, "ede", ede)
+	else O_YNO(opt, "adblock-log", adblock_log)
+	else O_DEC(opt, "adblock-ttl", adblock_ttl)
 	else O_YNO(opt, "ede-serve-expired", ede_serve_expired)
 	else O_YNO(opt, "dns-error-reporting", dns_error_reporting)
 	else O_DEC(opt, "iter-scrub-ns", iter_scrub_ns)

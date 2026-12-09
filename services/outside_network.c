@@ -4011,6 +4011,12 @@ outnet_comm_point_for_http(struct outside_network* outnet,
 			comm_point_delete(cp);
 			return NULL;
 		}
+#ifdef SSL_OP_IGNORE_UNEXPECTED_EOF
+		/* a body can end when the server closes; only a TLS
+		 * close_notify says it did, a connection that just drops
+		 * (cut by anyone on the path) is a failed download */
+		(void)SSL_clear_options(cp->ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+#endif
 	}
 
 	/* set timeout on TCP connection */
@@ -4022,6 +4028,7 @@ outnet_comm_point_for_http(struct outside_network* outnet,
 		comm_point_delete(cp);
 		return NULL;
 	}
+	cp->http_etag_sent = (etag != NULL);
 	return cp;
 }
 

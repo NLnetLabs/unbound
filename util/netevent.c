@@ -4987,7 +4987,8 @@ reclaim_http_handler(struct comm_point* c)
 	}
 }
 
-/** read more data for http (with ssl) */
+/** read more data for http (with ssl), return 0 on failure, 1 when read
+ * or nothing to read now, 2 when the peer closed cleanly (close_notify) */
 static int
 ssl_http_read_more(struct comm_point* c)
 {
@@ -5000,7 +5001,7 @@ ssl_http_read_more(struct comm_point* c)
 	if(r <= 0) {
 		int want = SSL_get_error(c->ssl, r);
 		if(want == SSL_ERROR_ZERO_RETURN) {
-			return 0; /* shutdown, closed */
+			return 2; /* close_notify: closed cleanly */
 		} else if(want == SSL_ERROR_WANT_READ) {
 			return 1; /* read more later */
 		} else if(want == SSL_ERROR_WANT_WRITE) {
@@ -5030,7 +5031,8 @@ ssl_http_read_more(struct comm_point* c)
 #endif /* HAVE_SSL */
 }
 
-/** read more data for http */
+/** read more data for http, return 0 on failure, 1 when read or nothing
+ * to read now, 2 when the peer closed the connection */
 static int
 http_read_more(int fd, struct comm_point* c)
 {
@@ -5039,7 +5041,7 @@ http_read_more(int fd, struct comm_point* c)
 	r = recv(fd, (void*)sldns_buffer_current(c->buffer),
 		sldns_buffer_remaining(c->buffer), MSG_DONTWAIT);
 	if(r == 0) {
-		return 0;
+		return 2;
 	} else if(r == -1) {
 #ifndef USE_WINSOCK
 		if(errno == EINTR || errno == EAGAIN)
@@ -5109,40 +5111,131 @@ http_moveover_buffer(sldns_buffer* buf)
 	sldns_buffer_set_position(buf, len);
 }
 
-/** a http header is complete, process it */
+/** match a header line against a header name, case insensitive, and
+ * return the value after the colon and optional whitespace, or NULL */
+static char*
+http_header_value(char* line, const char* name)
+{
+	size_t n = strlen(name);
+	if(strncasecmp(line, name, n) != 0 || line[n] != ':')
+		return NULL;
+	line += n+1;
+	while(*line == ' ' || *line == '\t')
+		line++;
+	return line;
+}
+
+/** true if c is a decimal digit, RFC 5234 DIGIT */
+#define HTTP_IS_DIGIT(c) ((c) >= '0' && (c) <= '9')
+
+/** true if the rest of the string is only whitespace */
+static int
+http_only_ws(const char* s)
+{
+	while(*s == ' ' || *s == '\t')
+		s++;
+	return *s == 0;
+}
+
+/** a http header is complete, process it, return 0=fail, 1=continue,
+ * 2=done (the callback was called and may have deleted the comm point) */
 static int
 http_process_initial_header(struct comm_point* c)
 {
 	char* line = http_header_line(c->buffer);
+	char* v;
 	if(!line) return 1;
 	verbose(VERB_ALGO, "http header: %s", line);
-	if(strncasecmp(line, "HTTP/1.1 ", 9) == 0) {
-		/* check returncode */
-		if(line[9] != '2') {
-			verbose(VERB_ALGO, "http bad status %s", line+9);
+	if(c->http_in_1xx) {
+		/* skip the header block of an interim response, the final
+		 * status line follows it */
+		if(line[0] == 0)
+			c->http_in_1xx = 0;
+		return 1;
+	}
+	if(!c->http_status_ok) {
+		/* the first line is the status line: HTTP/1.0 or HTTP/1.1
+		 * and a 2xx code; anything else (an error page, a redirect,
+		 * an unknown protocol) is not the content. Interim 1xx
+		 * responses (not 101, never asked for) are skipped, RFC 9110
+		 * section 15.2, and 304 answers our own If-None-Match */
+		if(strncasecmp(line, "HTTP/1.", 7) != 0 ||
+			(line[7] != '0' && line[7] != '1') || line[8] != ' ' ||
+			!HTTP_IS_DIGIT(line[9]) || !HTTP_IS_DIGIT(line[10]) ||
+			!HTTP_IS_DIGIT(line[11]) ||
+			(line[12] != 0 && line[12] != ' ')) {
+			verbose(VERB_ALGO, "http bad status line %s", line);
 			return 0;
 		}
-	} else if(strncasecmp(line, "Content-Length: ", 16) == 0) {
+		if(line[9] == '1' && line[7] == '1' &&
+			strncmp(line+9, "101", 3) != 0) {
+			c->http_in_1xx = 1;
+			return 1;
+		}
+		if(strncmp(line+9, "304", 3) == 0 && c->http_etag_sent) {
+			c->http_not_modified = 1;
+		} else if(line[9] != '2') {
+			verbose(VERB_ALGO, "http bad status line %s", line);
+			return 0;
+		}
+		c->http_status_ok = 1;
+		return 1;
+	}
+	if((v = http_header_value(line, "Content-Length")) != NULL) {
 		if(!c->http_is_chunked) {
 			char* end = NULL;
 			long long cl;
 			errno = 0;
-			cl = strtoll(line+16, &end, 10);
-			if(end == line+16 || errno != 0 || cl < 0) {
-				verbose(VERB_ALGO, "http invalid Content-Length: " ARG_LL "d", cl);
+			cl = HTTP_IS_DIGIT(v[0]) ? strtoll(v, &end, 10) : -1;
+			if(end == NULL || end == v || errno != 0 ||
+				cl < 0 || !http_only_ws(end)) {
+				verbose(VERB_ALGO, "http invalid Content-Length: "
+					"%s", v);
 				return 0; /* reject */
 			}
+			/* RFC 9112 section 6.3: differing values are an
+			 * error */
+			if(c->http_cl_seen && c->http_cl != cl) {
+				verbose(VERB_ALGO, "http conflicting "
+					"Content-Length headers");
+				return 0;
+			}
+			c->http_cl = cl;
 			c->tcp_byte_count = (size_t)cl;
+			c->http_cl_seen = 1;
 		}
-	} else if(strncasecmp(line, "Transfer-Encoding: chunked", 19+7) == 0) {
+	} else if((v = http_header_value(line, "Transfer-Encoding")) != NULL) {
+		/* only chunked is decoded; another coding (gzip, chunked)
+		 * would be taken as the content */
+		if(strncasecmp(v, "chunked", 7) != 0 || !http_only_ws(v+7)) {
+			verbose(VERB_ALGO, "http Transfer-Encoding %s is not "
+				"supported, refused", v);
+			return 0;
+		}
 		c->tcp_byte_count = 0;
 		c->http_is_chunked = 1;
-	} else if(strncasecmp(line, "ETag: ", 6) == 0) {
-		if (strlen(line + 6) < sizeof(c->etag)) {
-			strlcpy(c->etag, line + 6, sizeof(c->etag));
+	} else if((v = http_header_value(line, "ETag")) != NULL) {
+		if (strlen(v) < sizeof(c->etag)) {
+			strlcpy(c->etag, v, sizeof(c->etag));
 		}
 	} else if(line[0] == 0) {
 		/* end of initial headers */
+		if(c->http_not_modified) {
+			/* 304 has no body, whatever its headers say; the
+			 * content we have is still current */
+			c->http_in_headers = 0;
+			sldns_buffer_set_position(c->buffer, 0);
+			sldns_buffer_set_limit(c->buffer, 0);
+			fptr_ok(fptr_whitelist_comm_point(c->callback));
+			(void)(*c->callback)(c, c->cb_arg, NETEVENT_DONE, NULL);
+			return 2;
+		}
+		if(!c->http_is_chunked && !c->http_cl_seen) {
+			/* the body ends when the server closes the
+			 * connection, RFC 9112 section 6.3 */
+			c->http_close_delim = 1;
+			c->tcp_byte_count = (size_t)-1;
+		}
 		c->http_in_headers = 0;
 		if(c->http_is_chunked)
 			c->http_in_chunk_headers = 1;
@@ -5216,7 +5309,8 @@ http_process_chunk_header(struct comm_point* c)
 	return 1;
 }
 
-/** handle nonchunked data segment, 0=fail, 1=wait */
+/** handle nonchunked data segment, 0=fail, 1=wait (after a callback, the
+ * comm point may be deleted), 3=wait for more data, no callback made */
 static int
 http_nonchunk_segment(struct comm_point* c)
 {
@@ -5226,9 +5320,12 @@ http_nonchunk_segment(struct comm_point* c)
 	 * and then the transfer is done. */
 	size_t remainbufferlen;
 	size_t got_now = sldns_buffer_limit(c->buffer);
+	struct comm_reply repinfo;
 	if(c->tcp_byte_count <= got_now) {
-		/* done, this is the last data fragment */
+		/* done, this is the last data fragment; bytes after the
+		 * Content-Length are not part of the body */
 		c->http_stored = 0;
+		sldns_buffer_set_limit(c->buffer, c->tcp_byte_count);
 		sldns_buffer_set_position(c->buffer, 0);
 		fptr_ok(fptr_whitelist_comm_point(c->callback));
 		(void)(*c->callback)(c, c->cb_arg, NETEVENT_DONE, NULL);
@@ -5245,21 +5342,27 @@ http_nonchunk_segment(struct comm_point* c)
 		sldns_buffer_set_position(c->buffer, total);
 		c->http_stored = total;
 		/* return and wait to read more */
-		return 1;
+		return 3;
 	}
 	/* call callback with this data amount, then
 	 * wait for more */
 	c->tcp_byte_count -= got_now;
 	c->http_stored = 0;
+	c->http_body_seen = 1;
 	sldns_buffer_set_position(c->buffer, 0);
+	repinfo = c->repinfo;
 	fptr_ok(fptr_whitelist_comm_point(c->callback));
-	(void)(*c->callback)(c, c->cb_arg, NETEVENT_NOERROR, NULL);
+	(void)(*c->callback)(c, c->cb_arg, NETEVENT_NOERROR, &repinfo);
 	/* c->callback has to buffer_clear(c->buffer). */
+	if(!repinfo.c)
+		return 1; /* the comm point is deleted */
 	/* return and wait to read more */
-	return 1;
+	return 3;
 }
 
-/** handle chunked data segment, return 0=fail, 1=wait, 2=process more */
+/** handle chunked data segment, return 0=fail, 1=wait (after a callback, the
+ * comm point may be deleted), 2=process more, 3=wait for more data, no
+ * callback made */
 static int
 http_chunked_segment(struct comm_point* c)
 {
@@ -5269,13 +5372,13 @@ http_chunked_segment(struct comm_point* c)
 	 */
 	size_t remainbufferlen;
 	size_t got_now = sldns_buffer_limit(c->buffer) - c->http_stored;
+	struct comm_reply repinfo;
 	verbose(VERB_ALGO, "http_chunked_segment: got now %d, tcpbytcount %d, http_stored %d, buffer pos %d, buffer limit %d", (int)got_now, (int)c->tcp_byte_count, (int)c->http_stored, (int)sldns_buffer_position(c->buffer), (int)sldns_buffer_limit(c->buffer));
 	if(c->tcp_byte_count <= got_now) {
 		/* the chunk has completed (with perhaps some extra data
 		 * from next chunk header and next chunk) */
 		/* save too much info into temp buffer */
 		size_t fraglen;
-		struct comm_reply repinfo;
 		c->http_stored = 0;
 		sldns_buffer_skip(c->buffer, (ssize_t)c->tcp_byte_count);
 		sldns_buffer_clear(c->http_temp);
@@ -5330,17 +5433,20 @@ http_chunked_segment(struct comm_point* c)
 		sldns_buffer_set_position(c->buffer, total);
 		c->http_stored = total;
 		/* return and wait to read more */
-		return 1;
+		return 3;
 	}
 
 	/* callback of http reader for a new part of the data */
 	c->http_stored = 0;
 	sldns_buffer_set_position(c->buffer, 0);
+	repinfo = c->repinfo;
 	fptr_ok(fptr_whitelist_comm_point(c->callback));
-	(void)(*c->callback)(c, c->cb_arg, NETEVENT_NOERROR, NULL);
+	(void)(*c->callback)(c, c->cb_arg, NETEVENT_NOERROR, &repinfo);
 	/* c->callback has to buffer_clear(c->buffer). */
+	if(!repinfo.c)
+		return 1; /* the comm point is deleted */
 	/* return and wait to read more */
-	return 1;
+	return 3;
 }
 
 #ifdef HAVE_NGHTTP2
@@ -5563,6 +5669,7 @@ comm_point_http2_handle_read(int ATTR_UNUSED(fd), struct comm_point* c)
 static int
 comm_point_http_handle_read(int fd, struct comm_point* c)
 {
+	int r;
 	log_assert(c->type == comm_http);
 	log_assert(fd != -1);
 
@@ -5590,13 +5697,32 @@ comm_point_http_handle_read(int fd, struct comm_point* c)
 		return 0;
 	}
 
+read_more:
 	/* read more data */
-	if(c->ssl) {
-		if(!ssl_http_read_more(c))
+	if(c->ssl)
+		r = ssl_http_read_more(c);
+	else	r = http_read_more(fd, c);
+	if(r == 0)
+		return 0;
+	if(r == 2) {
+		/* the server closed: that ends a body that has neither
+		 * Content-Length nor chunked encoding, anything else is
+		 * cut short */
+		size_t n;
+		if(!c->http_close_delim || c->http_in_headers)
 			return 0;
-	} else {
-		if(!http_read_more(fd, c))
+		n = sldns_buffer_position(c->buffer);
+		if(n == 0 && !c->http_body_seen) {
+			/* an empty body is not content */
+			verbose(VERB_ALGO, "http response body is empty");
 			return 0;
+		}
+		c->http_stored = 0;
+		sldns_buffer_set_limit(c->buffer, n);
+		sldns_buffer_set_position(c->buffer, 0);
+		fptr_ok(fptr_whitelist_comm_point(c->callback));
+		(void)(*c->callback)(c, c->cb_arg, NETEVENT_DONE, NULL);
+		return 1;
 	}
 
 	if(c->http_stored >= sldns_buffer_position(c->buffer)) {
@@ -5627,13 +5753,22 @@ comm_point_http_handle_read(int fd, struct comm_point* c)
 				/* copy remaining data to front of buffer
 				 * and set rest for writing into it */
 				http_moveover_buffer(c->buffer);
+#ifdef HAVE_SSL
+				/* a read that filled the buffer can leave
+				 * decrypted data in the TLS layer, that the
+				 * socket does not signal; read it now */
+				if(c->ssl && SSL_pending(c->ssl) > 0)
+					goto read_more;
+#endif
 				/* return and wait to read more */
 				return 1;
 			}
 			if(!c->http_in_chunk_headers) {
-				/* process initial headers */
-				if(!http_process_initial_header(c))
-					return 0;
+				/* process initial headers; 2 is done, the
+				 * callback may have deleted the comm point */
+				int hr = http_process_initial_header(c);
+				if(hr == 0) return 0;
+				if(hr == 2) return 1;
 			} else {
 				/* process chunk headers */
 				int r = http_process_chunk_header(c);
@@ -5647,12 +5782,15 @@ comm_point_http_handle_read(int fd, struct comm_point* c)
 
 		if(!c->http_is_chunked) {
 			/* if we are reading nonchunks, process that*/
-			return http_nonchunk_segment(c);
+			r = http_nonchunk_segment(c);
+			if(r == 3) goto wait_more;
+			return r;
 		} else {
 			/* if we are reading chunks, read the chunk */
-			int r = http_chunked_segment(c);
+			r = http_chunked_segment(c);
 			if(r == 0) return 0;
 			if(r == 1) return 1;
+			if(r == 3) goto wait_more;
 			continue;
 		}
 	}
@@ -5660,7 +5798,23 @@ comm_point_http_handle_read(int fd, struct comm_point* c)
 	 * to read more */
 	/* moveover any remaining data and read more data */
 	http_moveover_buffer(c->buffer);
+#ifdef HAVE_SSL
+	/* the TLS layer can hold more decrypted data (headers, or the body
+	 * after headers that ended at the end of the buffer), that the
+	 * socket does not signal; read it now */
+	if(c->ssl && SSL_pending(c->ssl) > 0)
+		goto read_more;
+#endif
 	/* return and wait to read more */
+	return 1;
+wait_more:
+	/* the data is kept in the buffer, no callback was made. The TLS
+	 * layer can hold more decrypted data, that the socket does not
+	 * signal; read it now */
+#ifdef HAVE_SSL
+	if(c->ssl && SSL_pending(c->ssl) > 0)
+		goto read_more;
+#endif
 	return 1;
 }
 

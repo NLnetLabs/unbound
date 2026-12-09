@@ -790,6 +790,10 @@ struct config_file {
 #endif
 	/** respond with Extended DNS Errors (RFC8914) */
 	int ede;
+	/** log the queries an adblock list blocks */
+	int adblock_log;
+	/** TTL of the answers to blocked queries */
+	int adblock_ttl;
 	/** serve EDE code 3 - Stale Answer (RFC8914) for expired entries */
 	int ede_serve_expired;
 	/** send DNS Error Reports to upstream reporting agent (RFC9567) */
@@ -879,6 +883,11 @@ struct config_auth {
 	int fallback_enabled;
 	/** this zone is used to create local-zone policies */
 	int isrpz;
+	/** this zone carries an adblock filter list (adblock: clause) */
+	int isadblock;
+	/** adblock: how far a list from a url is trusted, enum adb_trust:
+	 * 0 full, 1 partial (default), 2 domains */
+	int adblock_trust;
 	/** rpz tags (or NULL) */
 	uint8_t* rpz_taglist;
 	/** length of the taglist (in bytes) */

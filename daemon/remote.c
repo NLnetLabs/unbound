@@ -73,6 +73,7 @@
 #include "services/mesh.h"
 #include "services/localzone.h"
 #include "services/authzone.h"
+#include "adblock/adblock.h"
 #include "services/rpz.h"
 #include "util/storage/slabhash.h"
 #include "util/fptr_wlist.h"
@@ -3529,6 +3530,7 @@ do_list_auth_zones(RES* ssl, struct auth_zones* az)
 	RBTREE_FOR(z, struct auth_zone*, &az->ztree) {
 		lock_rw_rdlock(&z->lock);
 		dname_str(z->name, buf);
+		buf3[0] = 0;
 		if(z->zone_expired)
 			snprintf(buf2, sizeof(buf2), "expired");
 		else {
@@ -5715,6 +5717,8 @@ xfr_config_equal(struct auth_xfer* xfr1, struct auth_xfer* xfr2)
 		return 0;
 	if(xfr1->max_transfer_time != xfr2->max_transfer_time)
 		return 0;
+	if(xfr1->isadblock != xfr2->isadblock)
+		return 0;
 	return 1;
 }
 
@@ -6258,6 +6262,13 @@ auth_zones_swap(struct auth_zones* az, struct auth_zones* data)
 
 	az->rpz_first = data->rpz_first;
 	data->rpz_first = old_rpz_first;
+
+	/* the adblock engine holds the lists of the new adblock zones */
+	{
+		struct adblock* old_adblock = az->adblock;
+		az->adblock = data->adblock;
+		data->adblock = old_adblock;
+	}
 
 	/* The xtree is not swapped. This contains the auth_xfer elements
 	 * that contain tasks in progress, like zone transfers.
@@ -6916,6 +6927,12 @@ fr_reload_config(struct fast_reload_thread* fr, struct config_file* newcfg,
 	daemon->use_response_ip = ct->use_response_ip;
 	daemon->use_rpz = ct->use_rpz;
 	auth_zones_swap(env->auth_zones, ct->auth_zones);
+	if(env->auth_zones->adblock) {
+		env->auth_zones->adblock->lz = daemon->local_zones;
+		env->auth_zones->adblock->views = env->views;
+		env->auth_zones->adblock->fwds = env->fwds;
+		env->auth_zones->adblock->hints = env->hints;
+	}
 	edns_strings_swap_tree(env->edns_strings, ct->edns_strings);
 	anchors_swap_tree(env->anchors, ct->anchors);
 #ifdef USE_CACHEDB
@@ -8004,6 +8021,7 @@ auth_xfr_pickup_config(struct auth_xfer* loadxfr, struct auth_xfer* xfr)
 
 	xfr->max_transfer_size = loadxfr->max_transfer_size;
 	xfr->max_transfer_time =  loadxfr->max_transfer_time;
+	xfr->isadblock = loadxfr->isadblock;
 
 	/* The lists can be swapped in, the other xfr struct will be deleted
 	 * afterwards. */

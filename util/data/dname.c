@@ -84,7 +84,9 @@ dname_valid(uint8_t* dname, size_t maxlen)
 		len += labellen + 1;
 		if(len >= LDNS_MAX_DOMAINLEN)
 			return 0; /* too long */
-		if(len > maxlen)
+		/* >=: with len == maxlen there is no byte left for the next
+		 * label length, do not read it */
+		if(len >= maxlen)
 			return 0; /* does not fit in memory allocation */
 		dname += labellen;
 		labellen = *dname++;

@@ -574,6 +574,9 @@
 /* Define to 1 if you have the `OSSL_PARAM_BLD_new' function. */
 #undef HAVE_OSSL_PARAM_BLD_NEW
 
+/* Define this to use libpcre2-8 for the regex rules of adblock lists. */
+#undef HAVE_PCRE2
+
 /* Define to 1 if you have the `poll' function. */
 #undef HAVE_POLL
 

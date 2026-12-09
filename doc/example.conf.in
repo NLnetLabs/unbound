@@ -1468,6 +1468,29 @@ remote-control:
 # 	dnstap-log-forwarder-query-messages: no
 # 	dnstap-log-forwarder-response-messages: no
 
+# Adblock lists: DNS filtering with AdGuard / Adblock filter lists, the way
+# AdGuard DNS filters. Blocked queries are answered 0.0.0.0 / :: / NODATA.
+# A url: list is downloaded every 24 hours (https needs tls-system-cert or
+# tls-cert-bundle; plain http only from loopback), checked, and refused if
+# it fails a check; zonefile: keeps the last good copy. trust: sets what a
+# downloaded list may do: full (everything), partial (default: no pattern
+# or regex rules that are too broad, no rules for some clients or types,
+# none on a whole top-level domain or public suffix, no addresses of its
+# own; it guards against mistakes, not a list made to do harm) or domains
+# (as partial, and no pattern or regex rules at all: an untrusted source).
+# A zonefile-only list keeps all the semantics.
+# adblock:
+#     name: "adguard"
+#     url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"
+#     zonefile: "adguard.txt"
+#     trust: partial
+#
+# The server: options for adblock lists:
+#     # log the blocked queries
+#     adblock-log: no
+#     # TTL of the answers to blocked queries
+#     adblock-ttl: 10
+
 # Response Policy Zones
 # RPZ policies. Applied in order of configuration. Any match from an earlier
 # RPZ zone will terminate the RPZ lookup. QNAME, Response IP

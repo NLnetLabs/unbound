@@ -158,6 +158,9 @@ The recognized section clauses are:
         Configuration for Response Policy Zones that allows for DNS filtering.
         Requires the ``respip`` module.
 
+    :ref:`adblock:<unbound.conf.adblock>`
+        DNS filtering with AdGuard / Adblock filter lists, built in.
+
 Section clauses can be repeated throughout the file (or included files) to
 logically group options in one visually cohesive group.
 This may be particularly useful for the ``server:`` clause with its myriad of
@@ -3550,6 +3553,22 @@ These options are part of the ``server:`` section.
     Default: ``no``
 
 
+@@UAHL@unbound.conf@adblock-log@@: *<yes or no>*
+    Log the queries that an :ref:`adblock:<unbound.conf.adblock>` list
+    blocks, with the client, the list and the rule.
+
+    Default: ``no``
+
+
+@@UAHL@unbound.conf@adblock-ttl@@: *<seconds>*
+    The TTL of the answers to queries that an
+    :ref:`adblock:<unbound.conf.adblock>` list blocks.
+    With :ref:`ede: yes<unbound.conf.ede>` they also carry the Extended DNS
+    Error *Code 15 - Blocked*.
+
+    Default: ``10``
+
+
 @@UAHL@unbound.conf@ede-serve-expired@@: *<yes or no>*
     If enabled, Unbound will attach an Extended DNS Error (:rfc:`8914`) *Code 3
     - Stale Answer* as EDNS0 option to the expired response.
@@ -5152,6 +5171,184 @@ connects per-process to the destination.
     Enable to log forwarder response messages.
 
     Default: ``no``
+
+.. _unbound.conf.adblock:
+
+Adblock List Options
+--------------------
+
+These options are part of the ``adblock:`` section.
+
+Each ``adblock:`` clause loads a DNS filter list in AdGuard / Adblock syntax,
+for example the AdGuard DNS filter, and Unbound checks every client query
+against all the lists together, the way AdGuard DNS does (the semantics of
+urlfilter v0.23.4 with AdGuard Home v1.0.2).
+No module is needed in the :ref:`module-config<unbound.conf.module-config>`.
+
+A query is checked by its name.
+When a block rule decides, the query is answered with ``0.0.0.0`` (type A),
+``::`` (type AAAA), an empty answer (type HTTPS) or NODATA with an SOA (other
+types), with the TTL of :ref:`adblock-ttl<unbound.conf.adblock-ttl>`.
+When no rule decides, the answer is checked: every CNAME target, A and AAAA
+address and HTTPS address hint in the answer section; one that is blocked
+blocks the query.
+An exception (``@@``) that matches the query name lets it through without the
+answer check.
+The checks are made after :ref:`local-zone<unbound.conf.local-zone>` and
+before the cache, for every client query, also for answers from the cache.
+
+Supported: hosts-file lines and plain domain names (an exact match),
+network rules with ``||``, ``|``, ``^``, ``*`` and ``@@``, regular expression
+rules ``/.../`` (RE2 syntax, needs ``configure --with-libpcre2``), and the
+modifiers ``$important``, ``$badfilter``, ``$dnstype``, ``$denyallow``,
+``$client`` (addresses and netblocks) and ``$ctag``.
+Not supported (the rule is not used): ``$dnsrewrite``, and ``$denyallow``
+with ``name.*`` entries.
+Rules for browsers (cosmetic rules, content types, ``$third-party`` and the
+like) are not used for DNS, as in AdGuard DNS.
+
+A list with a :ref:`url<unbound.conf.adblock.url>` is downloaded, and how far
+it is trusted is set with :ref:`trust<unbound.conf.adblock.trust>`.
+By default (``partial``), rules restricted to clients or types (``$client``,
+``$dnstype``, ``$ctag``, ``$denyallow``) and rules on a whole top-level
+domain, a public suffix (such as ``co.uk`` or ``github.io``) or a partial
+address (``||3.4^``) are not used, hosts lines answer ``0.0.0.0`` or ``::``
+(``127.0.0.1`` and ``::1`` are kept), never another address, and pattern and
+regular expression rules are used unless they are too broad: a rule that
+matches any name of a fixed set is not used. The set has random names of
+several shapes under some 90 top-level domains and public suffixes, under
+every two-letter label and some 200 generic top-level domains, common
+service names (``www``, ``mail``, ``api``, ``downloads`` and the like) on
+random names, long, deep and reverse (``in-addr.arpa``, ``ip6.arpa``) names,
+an address in every public IPv4 /8 and IPv6 /12, the canary names, and
+random names under a top-level domain or public suffix the rule spells out
+(``.fi^``, ``/\.top$/``).
+They also cost time on every query, so from such a list at most 2000
+pattern rules (with at most 8 ``*`` and ``^``, of at most 255 characters)
+and 32 regular expression rules are used, and a regular expression whose
+shape makes it costly (repeats that backtrack against each other, a repeated
+group with repeats or alternatives inside) is not used, nor one that would
+make all of them together cost more than about 2 ms on a query of the
+longest name; the list is not refused for these, and only so many lines are
+examined at all.
+This catches the rules of an honest list that are too broad by mistake. It
+does not stop a list made to block much (a regular expression of common
+words, or thousands of rules that are each narrow): for a source that is not
+trusted, use ``domains``.
+In the AdGuard DNS filter no rule is too broad.
+A list with only a zonefile is the operator's own and keeps all of the
+semantics, pattern and regular expression rules included.
+
+Every list is checked before it is used, and a list that fails a check is
+refused while the list loaded before stays in use (the reason is logged).
+Refused are: lists larger than 32 MB, 2 million lines or 1 million rules;
+content that is HTML, JSON or has NUL bytes; lists where more than a quarter
+of the rule lines cannot be parsed; lists without a rule; lists with more
+than 5000 pattern rules or 64 regular expression rules (they are checked on
+every query; a list from a url that is not fully trusted uses fewer, see
+above, and drops the rest instead); a regular expression that backtracks to its limit on a crafted
+name; and lists that block, or have an exception for, names and addresses no
+real blocklist blocks (random names under 40 top-level domains,
+``example.com`` and documentation addresses); this last check is for lists
+from a url with :ref:`trust<unbound.conf.adblock.trust>` ``partial`` or
+``domains``, a fully trusted list is taken as it is.
+After a refused download, the next download is after the retry time.
+
+Names in local zones, forward zones, stub zones, auth zones,
+:ref:`private-domain<unbound.conf.private-domain>` and
+:ref:`domain-insecure<unbound.conf.domain-insecure>`, the TLS names of
+forwarders and the hosts of the adblock urls are never blocked, also not
+through their answers.
+
+Example:
+
+.. code-block:: text
+
+    server:
+        tls-system-cert: yes
+        adblock-log: yes
+    adblock:
+        name: "adguard"
+        url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"
+        zonefile: "/var/lib/unbound/adguard.txt"
+
+
+@@UAHL@unbound.conf.adblock@name@@: *<name>*
+    Name of the list, in the log and in
+    :doc:`unbound-control</manpages/unbound-control>` commands such as
+    ``auth_zone_transfer`` and ``auth_zone_reload``.
+    It is a domain name, and it may not be the name of another
+    ``auth-zone:``, ``rpz:`` or ``adblock:`` clause.
+    The list is carried by an auth zone of that name, which is never served
+    or consulted.
+
+
+@@UAHL@unbound.conf.adblock@url@@: *<url>*
+    Where to download the list.
+    With an ``https`` url, :ref:`tls-system-cert<unbound.conf.tls-system-cert>`
+    or :ref:`tls-cert-bundle<unbound.conf.tls-cert-bundle>` must be set, so
+    that the certificate and the host name are verified.
+    A plain ``http`` url is only taken for a loopback address written as an
+    address (``127.0.0.1``, ``[::1]``, a local mirror), not a host name.
+    A :ref:`zonefile<unbound.conf.adblock.zonefile>` is needed with a url.
+
+    The list is downloaded again every 24 hours. After a refused download
+    (also one over the size limit) the next try is an hour or more later;
+    after a failed one (no answer, an error status, too slow) it is an hour
+    or more later while a list is in use, and a few seconds later, then
+    twice as long each time (up to a day), while none is.
+    ``unbound-control auth_zone_transfer <name>`` downloads it now; that
+    does not move the next scheduled download.
+    A downloaded list is read and checked on a thread that answers queries,
+    and that thread answers none while it does: about 0.1 seconds for the
+    AdGuard DNS filter, 0.3 seconds for a list at the size limit. With
+    :ref:`num-threads<unbound.conf.num-threads>` of 2 or more the other
+    threads go on answering.
+    A response must be ``HTTP/1.0`` or ``HTTP/1.1`` with a 2xx status
+    (interim 1xx responses are skipped; a 304 answers the ETag of the list
+    in use and keeps it).
+    A body without Content-Length or chunked encoding ends when the server
+    closes the connection; over https only a TLS close_notify ends it, a
+    connection that just drops is a failed download.
+
+
+@@UAHL@unbound.conf.adblock@zonefile@@: *<filename>*
+    The file with the list.
+    With a url, the last good download is written to it and read at start,
+    so that the list is in use before the first download.
+    Replace the file and run ``unbound-control auth_zone_reload <name>`` to
+    load another copy.
+
+
+@@UAHL@unbound.conf.adblock@max-transfer-size@@: *<bytes>*
+    The download is stopped at this size; at most and by default 32 MB.
+
+
+@@UAHL@unbound.conf.adblock@max-transfer-time@@: *<milliseconds>*
+    The download is stopped after this time; at most and by default 300000
+    (5 minutes), also when the data keeps coming slowly.
+    Independently of it, a download that has not delivered its first msg-buffer-size
+    bytes (64 kilobytes by default; or all of it, when smaller) within 10
+    seconds is stopped.
+
+
+@@UAHL@unbound.conf.adblock@trust@@: *<full, partial or domains>*
+    How far a list from the :ref:`url<unbound.conf.adblock.url>` is trusted
+    (a zonefile-only list is always trusted fully).
+    ``full``: all of its rules are used, as for a local list.
+    ``partial``: pattern and regular expression rules that are too broad
+    (or over the number checked), rules for some clients or types and rules
+    on a whole top-level domain or public suffix are not used, and hosts
+    lines answer ``0.0.0.0`` or ``::`` only (see above). It guards against
+    mistakes in a list you trust, not against a list made to do harm.
+    ``domains``: as ``partial``, and no pattern or regular expression rules
+    at all (``$badfilter`` ones included); for a source you do not trust.
+    The checks that protect the resolver (size, content, the number of
+    pattern and regular expression rules, regular expression cost) are made
+    at every level; the canary names only for ``partial`` and ``domains``.
+
+    Default: partial
+
 
 .. _unbound.conf.rpz:
 

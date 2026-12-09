@@ -1,0 +1,231 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+
+adblock:
+	name: "list1.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_qname.list
+TEMPFILE_CONTENTS adblock_qname.list
+! Title: adblock_qname test list
+! comments and empty lines are skipped
+
+||ads.blocked.adtest^
+@@||good.ads.blocked.adtest^
+127.0.0.2 hosts.blocked.adtest
+plain.blocked.adtest
+example.com##.banner
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: blocked query names and exceptions
+
+; the forwarder answers what is not blocked
+RANGE_BEGIN 0 1000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+good.ads.blocked.adtest. IN A
+SECTION ANSWER
+good.ads.blocked.adtest. 3600 IN A 10.20.30.40
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.notblocked.adtest. IN A
+SECTION ANSWER
+www.notblocked.adtest. 3600 IN A 10.20.30.41
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+sub.plain.blocked.adtest. IN A
+SECTION ANSWER
+sub.plain.blocked.adtest. 3600 IN A 10.20.30.42
+ENTRY_END
+RANGE_END
+
+; A: 0.0.0.0 with the default adblock-ttl 10
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ads.blocked.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ads.blocked.adtest. IN A
+SECTION ANSWER
+ads.blocked.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; a subdomain is blocked by ||name^ as well
+STEP 3 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.ads.blocked.adtest. IN A
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.ads.blocked.adtest. IN A
+SECTION ANSWER
+www.ads.blocked.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; AAAA: ::
+STEP 5 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ads.blocked.adtest. IN AAAA
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ads.blocked.adtest. IN AAAA
+SECTION ANSWER
+ads.blocked.adtest. 10 IN AAAA ::
+ENTRY_END
+
+; MX: NODATA with an SOA, TTL 10
+STEP 7 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ads.blocked.adtest. IN MX
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ads.blocked.adtest. IN MX
+SECTION AUTHORITY
+ads.blocked.adtest. 10 IN SOA localhost. nobody.invalid. 100500 1800 900 604800 10
+ENTRY_END
+
+; HTTPS (type 65): NOERROR with an empty answer, no SOA
+STEP 9 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ads.blocked.adtest. IN HTTPS
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ads.blocked.adtest. IN HTTPS
+ENTRY_END
+
+; the exception @@||good.ads.blocked.adtest^ lets the query through
+STEP 11 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+good.ads.blocked.adtest. IN A
+ENTRY_END
+STEP 12 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+good.ads.blocked.adtest. IN A
+SECTION ANSWER
+good.ads.blocked.adtest. 3600 IN A 10.20.30.40
+ENTRY_END
+
+; a name no rule matches passes
+STEP 13 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.notblocked.adtest. IN A
+ENTRY_END
+STEP 14 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.notblocked.adtest. IN A
+SECTION ANSWER
+www.notblocked.adtest. 3600 IN A 10.20.30.41
+ENTRY_END
+
+; hosts line: blocked with its address
+STEP 15 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+hosts.blocked.adtest. IN A
+ENTRY_END
+STEP 16 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+hosts.blocked.adtest. IN A
+SECTION ANSWER
+hosts.blocked.adtest. 10 IN A 127.0.0.2
+ENTRY_END
+
+; plain domain line: an exact hosts rule
+STEP 17 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+plain.blocked.adtest. IN A
+ENTRY_END
+STEP 18 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+plain.blocked.adtest. IN A
+SECTION ANSWER
+plain.blocked.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; ... that does not block subdomains
+STEP 19 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+sub.plain.blocked.adtest. IN A
+ENTRY_END
+STEP 20 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+sub.plain.blocked.adtest. IN A
+SECTION ANSWER
+sub.plain.blocked.adtest. 3600 IN A 10.20.30.42
+ENTRY_END
+
+SCENARIO_END

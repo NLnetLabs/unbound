@@ -353,6 +353,10 @@ forward-tls-upstream{COLON}	{ YDVAR(1, VAR_FORWARD_SSL_UPSTREAM) }
 forward-tcp-upstream{COLON}	{ YDVAR(1, VAR_FORWARD_TCP_UPSTREAM) }
 auth-zone{COLON}		{ YDVAR(0, VAR_AUTH_ZONE) }
 rpz{COLON}			{ YDVAR(0, VAR_RPZ) }
+adblock{COLON}			{ YDVAR(0, VAR_ADBLOCK) }
+adblock-log{COLON}		{ YDVAR(1, VAR_ADBLOCK_LOG) }
+adblock-ttl{COLON}		{ YDVAR(1, VAR_ADBLOCK_TTL) }
+trust{COLON}			{ YDVAR(1, VAR_ADBLOCK_TRUST) }
 tags{COLON}			{ YDVAR(1, VAR_TAGS) }
 rpz-action-override{COLON}	{ YDVAR(1, VAR_RPZ_ACTION_OVERRIDE) }
 rpz-cname-override{COLON}	{ YDVAR(1, VAR_RPZ_CNAME_OVERRIDE) }

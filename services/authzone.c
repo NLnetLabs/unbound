@@ -60,6 +60,7 @@
 #include "services/outside_network.h"
 #include "services/listen_dnsport.h"
 #include "services/mesh.h"
+#include "adblock/adblock.h"
 #include "sldns/rrdef.h"
 #include "sldns/pkthdr.h"
 #include "sldns/sbuffer.h"
@@ -74,6 +75,7 @@
 #include "validator/val_anchor.h"
 #include "validator/val_utils.h"
 #include <ctype.h>
+#include <sys/stat.h>
 
 /** bytes to use for NSEC3 hash buffer. 20 for sha1 */
 #define N3HASHBUFLEN 32
@@ -1638,6 +1640,140 @@ void auth_zone_clear_data(struct auth_zone* z)
 		rpz_clear(z->rpz);
 }
 
+/** SOA timers of the zone that carries an adblock list: a url: list is
+ * downloaded again every refresh, and retried after a failure */
+#define ADBLOCK_SOA_REFRESH 86400
+#define ADBLOCK_SOA_RETRY 3600
+#define ADBLOCK_SOA_EXPIRE 2592000
+
+/**
+ * Give the zone that carries an adblock list its only record, an SOA,
+ * which the transfer code needs for its timers.
+ * @param z: zone, locked, data cleared.
+ * @param refresh: SOA refresh, seconds.
+ * @return 0 on failure.
+ */
+static int
+az_adblock_soa(struct auth_zone* z, uint32_t refresh)
+{
+	char zname[LDNS_MAX_DOMAINLEN];
+	char line[LDNS_MAX_DOMAINLEN+128];
+	uint8_t rr[LDNS_MAX_DOMAINLEN+128];
+	size_t rr_len = sizeof(rr), dname_len = 0;
+	dname_str(z->name, zname);
+	snprintf(line, sizeof(line), "%s 3600 IN SOA localhost. "
+		"nobody.invalid. %u %u %u %u 3600", zname,
+		(unsigned)time(NULL), (unsigned)refresh,
+		(unsigned)ADBLOCK_SOA_RETRY, (unsigned)ADBLOCK_SOA_EXPIRE);
+	if(sldns_str2wire_rr_buf(line, rr, &rr_len, &dname_len, 3600,
+		NULL, 0, NULL, 0) != 0 ||
+		!az_insert_rr(z, rr, rr_len, dname_len, NULL)) {
+		log_err("adblock: cannot make SOA %s", line);
+		return 0;
+	}
+	return 1;
+}
+
+/**
+ * Finish a parsed adblock list and put it in the engine; the zone's data
+ * becomes just an SOA. A list without a single rule is refused and the
+ * loaded one stays.
+ * @param ab: the engine.
+ * @param z: the carrier zone, locked.
+ * @param l: parsed list, consumed.
+ * @param src: where it came from, for the log.
+ * @param refresh: SOA refresh to use.
+ * @return 1 on success, 2 when refused (nothing changed), 0 on failure.
+ */
+static int
+az_adblock_install(struct adblock* ab, struct auth_zone* z,
+	struct adb_list* l, const char* src, uint32_t refresh)
+{
+	struct adblock_stats stats;
+	char zname[LDNS_MAX_DOMAINLEN];
+	char why[512];
+	dname_str(z->name, zname);
+	if(!ab) {
+		adb_list_delete(l);
+		return 0;
+	}
+	if(!adb_list_finish(l, &stats)) {
+		adb_list_delete(l);
+		return 0;
+	}
+	adblock_log_stats(zname, src, &stats);
+	if(!adblock_validate_list(ab, l, why, sizeof(why))) {
+		log_err("adblock list %s from %s refused: %s; %s", zname,
+			src, why, (z->data.count > 0 ?
+			"the list loaded before stays in use" :
+			"no list of this name is in use until a good one loads"));
+		adb_list_delete(l);
+		return 2;
+	}
+	auth_zone_clear_data(z);
+	if(!az_adblock_soa(z, refresh)) {
+		adb_list_delete(l);
+		return 0;
+	}
+	if(!adblock_set_list(ab, l, zname))
+		return 0;
+	return 1;
+}
+
+/**
+ * Read the zonefile of a zone that carries an adblock list: the last good
+ * copy of the list, in Adblock syntax.
+ * @param z: zone, locked.
+ * @param in: open file.
+ * @param fname: its name.
+ * @return 0 on failure.
+ */
+static int
+az_adblock_read_file(struct auth_zone* z, FILE* in, const char* fname)
+{
+	struct adb_list* l;
+	uint8_t buf[16384];
+	size_t n;
+	uint32_t refresh = ADBLOCK_SOA_REFRESH;
+	struct stat st;
+	char zname[LDNS_MAX_DOMAINLEN];
+	int r;
+	dname_str(z->name, zname);
+	/* the file of a list with a url holds its last download */
+	if(!(l = adb_list_create(zname, z->zone_is_slave ? z->adblock_trust :
+		ADB_TRUST_FULL))) {
+		log_err("out of memory");
+		return 0;
+	}
+	while((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+		if(!adb_list_feed(l, buf, n)) {
+			adb_list_delete(l);
+			return 0;
+		}
+	}
+	if(ferror(in)) {
+		log_err("cannot read adblock list %s: %s", fname,
+			strerror(errno));
+		adb_list_delete(l);
+		return 0;
+	}
+	/* download again when the copy is a refresh old, counted from when
+	 * it was written, not from now */
+	if(fstat(fileno(in), &st) == 0) {
+		time_t age = time(NULL) - st.st_mtime;
+		if(age >= (time_t)ADBLOCK_SOA_REFRESH)
+			refresh = 60;
+		else if(age > 0)
+			refresh = ADBLOCK_SOA_REFRESH - (uint32_t)age;
+		if(refresh < 60)
+			refresh = 60;
+	}
+	r = az_adblock_install(z->adblock_engine, z, l, fname, refresh);
+	/* a copy without a usable rule is not an error at start: the
+	 * download replaces it */
+	return r != 0;
+}
+
 int
 auth_zone_read_zonefile(struct auth_zone* z, struct config_file* cfg)
 {
@@ -1677,6 +1813,25 @@ auth_zone_read_zonefile(struct auth_zone* z, struct config_file* cfg)
 			zfilename, n?n:"error", strerror(errno));
 		free(n);
 		return 0;
+	}
+	/* the content now comes from the file: the ETag of an earlier
+	 * download still describes it only if the file is what was written
+	 * after that download (a reload); an edited or other file it does not
+	 * describe */
+	{
+		struct stat st;
+		if(!(z->etag[0] && z->etag_size >= 0 &&
+			fstat(fileno(in), &st) == 0 &&
+			st.st_size == z->etag_size &&
+			st.st_mtime == z->etag_mtime))
+			z->etag[0] = 0;
+	}
+
+	if(z->isadblock) {
+		/* the last good copy of an adblock list */
+		int r = az_adblock_read_file(z, in, zfilename);
+		fclose(in);
+		return r;
 	}
 
 	/* clear the data tree */
@@ -2150,6 +2305,10 @@ auth_xfer_setup(struct auth_zone* z, struct auth_xfer* x)
 	 * i.e. the zone config is fixed with no masters or urls */
 	if(!z || !x) return 1;
 	if(!xfr_find_soa(z, x)) {
+		/* no content (now): after a reload that dropped it, the
+		 * transfer must not wait for the refresh of what was there */
+		x->have_zone = 0;
+		x->serial = 0;
 		return 1;
 	}
 	x->is_rpz = (z->rpz!=NULL);
@@ -2191,12 +2350,34 @@ auth_zones_setup_zones(struct auth_zones* az)
 	return 1;
 }
 
+static void auth_free_masters(struct auth_master* list);
+
+/** forget the masters of an xfr whose tasks are not running */
+static void
+xfr_reset_masters(struct auth_xfer* x)
+{
+	auth_free_masters(x->task_probe->masters);
+	x->task_probe->masters = NULL;
+	x->task_probe->lookup_target = NULL;
+	x->task_probe->scan_specific = NULL;
+	x->task_probe->scan_target = NULL;
+	auth_free_masters(x->task_transfer->masters);
+	x->task_transfer->masters = NULL;
+	x->task_transfer->lookup_target = NULL;
+	x->task_transfer->scan_specific = NULL;
+	x->task_transfer->scan_target = NULL;
+	x->task_transfer->master = NULL;
+	auth_free_masters(x->allow_notify_list);
+	x->allow_notify_list = NULL;
+}
+
 /** set config items and create zones */
 static int
 auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 {
 	struct auth_zone* z;
 	struct auth_xfer* x = NULL;
+	int old_trust;
 
 	/* create zone */
 	if(c->isrpz) {
@@ -2212,9 +2393,18 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 		}
 		return 0;
 	}
+	/* the trust the list in use was taken under: a list with a url is
+	 * taken under the trust: option, one without as the operator's own */
+	old_trust = z->zone_is_slave ? z->adblock_trust : ADB_TRUST_FULL;
 	/* Populate the xfer related options early since we may create one now */
 	z->max_transfer_size = c->max_transfer_size;
 	z->max_transfer_time = c->max_transfer_time;
+	if(c->isadblock && (z->max_transfer_size == 0 ||
+		z->max_transfer_size > ADBLOCK_MAX_BYTES))
+		z->max_transfer_size = ADBLOCK_MAX_BYTES;
+	if(c->isadblock && (z->max_transfer_time <= 0 ||
+		z->max_transfer_time > ADBLOCK_MAX_TRANSFER_TIME))
+		z->max_transfer_time = ADBLOCK_MAX_TRANSFER_TIME;
 	if(c->masters || c->urls) {
 		if(!(x=auth_zones_find_or_add_xfer(az, z))) {
 			lock_rw_unlock(&az->lock);
@@ -2224,6 +2414,21 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 			}
 			return 0;
 		}
+		/* an xfr kept from before a reload has the old limits */
+		x->max_transfer_size = z->max_transfer_size;
+		x->max_transfer_time = z->max_transfer_time;
+		x->isadblock = c->isadblock;
+	} else {
+		/* no longer transferred: a reload keeps the zone, drop the
+		 * xfr with the old masters and limits (its tasks are
+		 * stopped, by auth_zones_cleanup) */
+		struct auth_xfer* old = auth_xfer_find(az, z->name,
+			z->namelen, z->dclass);
+		if(old) {
+			(void)rbtree_delete(&az->xtree, &old->node);
+			auth_xfer_delete(old);
+		}
+		z->zone_is_slave = 0;
 	}
 	if(c->for_downstream)
 		az->have_downstream = 1;
@@ -2244,6 +2449,40 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 	z->for_downstream = c->for_downstream;
 	z->for_upstream = c->for_upstream;
 	z->fallback_enabled = c->fallback_enabled;
+	if(z->isadblock && !c->isadblock) {
+		/* a reload made the adblock: zone an ordinary one (same
+		 * name, so the zone is kept): its list goes, and the carrier
+		 * content is not zone data */
+		char nm[LDNS_MAX_DOMAINLEN];
+		dname_str(z->name, nm);
+		if(az->adblock)
+			(void)adblock_set_list(az->adblock, NULL, nm);
+		auth_zone_clear_data(z);
+		z->etag[0] = 0;
+	}
+	if(z->isadblock && c->isadblock && old_trust !=
+		((c->urls || c->masters) ? c->adblock_trust : ADB_TRUST_FULL)) {
+		/* a reload changed the trust (the trust: option, or a url
+		 * added or removed): the list in use was taken under the old
+		 * one; it is read again under the new one (and if that
+		 * refuses it, no list of this name is in use until a good one
+		 * loads, which is downloaded now) */
+		char nm[LDNS_MAX_DOMAINLEN];
+		dname_str(z->name, nm);
+		if(az->adblock)
+			(void)adblock_set_list(az->adblock, NULL, nm);
+		auth_zone_clear_data(z);
+		z->etag[0] = 0;
+	}
+	z->isadblock = c->isadblock;
+	z->adblock_engine = c->isadblock ? az->adblock : NULL;
+	z->adblock_trust = c->adblock_trust;
+	if(z->isadblock) {
+		/* never served, never consulted */
+		z->for_downstream = 0;
+		z->for_upstream = 0;
+		z->fallback_enabled = 0;
+	}
 	z->zonemd_check = c->zonemd_check;
 	z->zonemd_reject_absence = c->zonemd_reject_absence;
 	if(c->isrpz && !z->rpz){
@@ -2280,6 +2519,10 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 	/* xfer zone */
 	if(x) {
 		z->zone_is_slave = 1;
+		/* an xfr kept from before a reload has the old masters; its
+		 * tasks are stopped (auth_zones_cleanup), take the configured
+		 * masters instead of adding them after the old ones */
+		xfr_reset_masters(x);
 		/* set options on xfer zone */
 		if(!xfer_set_masters(&x->task_probe->masters, c, 0)) {
 			lock_basic_unlock(&x->lock);
@@ -2350,10 +2593,108 @@ az_delete_deleted_zones(struct auth_zones* az)
 			auth_xfer_delete(xfr);
 		}
 		(void)rbtree_delete(&az->ztree, &z->node);
+		if(z->isadblock && az->adblock) {
+			char nm[LDNS_MAX_DOMAINLEN];
+			dname_str(z->name, nm);
+			(void)adblock_set_list(az->adblock, NULL, nm);
+		}
 		auth_zone_delete(z, az);
 		z = next;
 	}
 	lock_rw_unlock(&az->lock);
+}
+
+/** is the host of a url a loopback address or localhost */
+static int
+az_url_host_loopback(const char* url)
+{
+	char host[256];
+	const char* h = strstr(url, "://"), *e;
+	size_t len;
+	h = h ? h + 3 : url;
+	if(*h == '[') {
+		h++;
+		e = strchr(h, ']');
+		if(!e)
+			return 0;
+	} else {
+		e = h;
+		while(*e && *e != '/' && *e != ':')
+			e++;
+	}
+	len = (size_t)(e - h);
+	if(len == 0 || len >= sizeof(host))
+		return 0;
+	memcpy(host, h, len);
+	host[len] = 0;
+	/* only a literal address: a name (also "localhost") is looked up
+	 * over DNS, and whoever answers that picks the server */
+	{
+		uint8_t a[16];
+		if(inet_pton(AF_INET, host, a) == 1)
+			return a[0] == 127;
+		if(inet_pton(AF_INET6, host, a) == 1) {
+			static const uint8_t lo[16] = {0,0,0,0,0,0,0,0,
+				0,0,0,0,0,0,0,1};
+			return memcmp(a, lo, 16) == 0;
+		}
+	}
+	return 0;
+}
+
+/**
+ * Check an adblock: clause: a url: list needs a zonefile: (the last good
+ * copy, so that a restart or reload does not run without the list until
+ * the next download), an https url needs certificate checks
+ * (tls-system-cert or tls-cert-bundle), a plain http url is only taken
+ * from a loopback address (a local mirror), and the name must not be
+ * that of another auth-zone, rpz or adblock clause.
+ */
+static int
+az_adblock_cfg_ok(struct config_file* cfg, struct config_auth* a)
+{
+	struct config_auth* p;
+	struct config_strlist* u;
+	uint8_t n1[LDNS_MAX_DOMAINLEN+1], n2[LDNS_MAX_DOMAINLEN+1];
+	size_t l1 = sizeof(n1), l2;
+	if(a->urls && (!a->zonefile || !a->zonefile[0])) {
+		log_err("adblock %s: url: needs a zonefile: to keep the last "
+			"good copy of the list", a->name);
+		return 0;
+	}
+	for(u = a->urls; u; u = u->next) {
+		if(strncasecmp(u->str, "https://", 8) == 0) {
+			if(!(cfg->tls_cert_bundle && cfg->tls_cert_bundle[0]) &&
+				!cfg->tls_win_cert) {
+				log_err("adblock %s: url %s is not authenticated: "
+					"set tls-system-cert: yes or "
+					"tls-cert-bundle", a->name, u->str);
+				return 0;
+			}
+		} else if(!az_url_host_loopback(u->str)) {
+			log_err("adblock %s: url %s is not https: a list "
+				"from the network must be authenticated (plain "
+				"http only from a loopback address)", a->name,
+				u->str);
+			return 0;
+		}
+	}
+	if(sldns_str2wire_dname_buf(a->name, n1, &l1) != 0) {
+		log_err("adblock %s: the name is not a domain name", a->name);
+		return 0;
+	}
+	for(p = cfg->auths; p; p = p->next) {
+		if(p == a || !p->name)
+			continue;
+		l2 = sizeof(n2);
+		if(sldns_str2wire_dname_buf(p->name, n2, &l2) == 0 &&
+			query_dname_compare(n1, n2) == 0) {
+			log_err("adblock %s: the name is also that of another "
+				"auth-zone, rpz or adblock clause", a->name);
+			return 0;
+		}
+	}
+	return 1;
 }
 
 int auth_zones_apply_cfg(struct auth_zones* az, struct config_file* cfg,
@@ -2367,6 +2708,14 @@ int auth_zones_apply_cfg(struct auth_zones* az, struct config_file* cfg,
 			log_warn("auth-zone without a name, skipped");
 			continue;
 		}
+		if(p->isadblock && !az_adblock_cfg_ok(cfg, p))
+			return 0;
+		if(p->isadblock && !az->adblock) {
+			if(!(az->adblock = adblock_create())) {
+				log_err("out of memory");
+				return 0;
+			}
+		}
 		*is_rpz = (*is_rpz || p->isrpz);
 		if(!auth_zones_cfg(az, p)) {
 			log_err("cannot config auth zone %s", p->name);
@@ -2374,6 +2723,8 @@ int auth_zones_apply_cfg(struct auth_zones* az, struct config_file* cfg,
 		}
 	}
 	az_delete_deleted_zones(az);
+	if(az->adblock && !adblock_apply_cfg(az->adblock, cfg))
+		return 0;
 	if(readauth) {
 		if(!auth_zones_read_zones(az, cfg, env, mods))
 			return 0;
@@ -2475,6 +2826,7 @@ auth_xfer_del(rbnode_type* n, void* ATTR_UNUSED(arg))
 void auth_zones_delete(struct auth_zones* az)
 {
 	if(!az) return;
+	adblock_delete(az->adblock);
 	lock_rw_destroy(&az->lock);
 	lock_rw_destroy(&az->rpz_lock);
 	traverse_postorder(&az->ztree, auth_zone_del, NULL);
@@ -5251,7 +5603,52 @@ apply_axfr(struct auth_xfer* xfr, struct auth_zone* z,
 	return 1;
 }
 
-/** apply HTTP to zone in memory. z is locked. false on failure(mallocfail) */
+/** apply an HTTP download of an adblock list. z is locked.
+ * @return 1 on success, 0 on failure (malloc), 2 when the list is refused
+ *	and the zone and the list in use are as they were. */
+static int
+apply_http_adblock(struct auth_xfer* xfr, struct auth_zone* z, char* etag)
+{
+	struct adb_list* l;
+	struct auth_chunk* chunk;
+	char src[512];
+	char zname[LDNS_MAX_DOMAINLEN];
+	int r;
+	dname_str(z->name, zname);
+	snprintf(src, sizeof(src), "%s/%s", xfr->task_transfer->master->host,
+		xfr->task_transfer->master->file);
+	if(!(l = adb_list_create(zname, z->adblock_trust))) {
+		log_err("out of memory");
+		return 0;
+	}
+	for(chunk = xfr->task_transfer->chunks_first; chunk;
+		chunk = chunk->next) {
+		if(!adb_list_feed(l, chunk->data, chunk->len)) {
+			/* out of memory: a failure, not a refusal */
+			log_err("adblock list %s from %s: out of memory", zname,
+				src);
+			adb_list_delete(l);
+			return 0;
+		}
+	}
+	r = az_adblock_install(z->adblock_engine, z, l, src,
+		ADBLOCK_SOA_REFRESH);
+	if(r != 1)
+		return r;
+	xfr->have_zone = 0;
+	xfr->serial = 0;
+	xfr->soa_zone_acquired = 0;
+	xfr->num_ixfrs = 0;
+	if(etag) {
+		verbose(VERB_ALGO, "etag %s stored", etag);
+		strlcpy(z->etag, etag, sizeof(z->etag));
+		z->etag_size = -1; /* until the zonefile is written */
+	} else	z->etag[0] = 0; /* this content has no ETag */
+	return 1;
+}
+
+/** apply HTTP to zone in memory. z is locked. false on failure(mallocfail),
+ * 2 when an adblock list is refused and the zone is as it was. */
 static int
 apply_http(struct auth_xfer* xfr, struct auth_zone* z,
 	struct sldns_buffer* scratch_buffer, char* etag)
@@ -5288,6 +5685,9 @@ apply_http(struct auth_xfer* xfr, struct auth_zone* z,
 		log_info("auth zone http downloaded content preview: %s",
 			preview);
 	}
+
+	if(z->isadblock)
+		return apply_http_adblock(xfr, z, etag);
 
 	/* perhaps a little syntax check before we try to apply the data? */
 	if(!http_zonefile_syntax_check(xfr, scratch_buffer)) {
@@ -5354,7 +5754,8 @@ apply_http(struct auth_xfer* xfr, struct auth_zone* z,
 	if (etag) {
 		verbose(VERB_ALGO, "etag %s stored", etag);
 		strlcpy(z->etag, etag, sizeof(z->etag));
-  	}
+		z->etag_size = -1; /* until the zonefile is written */
+  	} else	z->etag[0] = 0; /* this content has no ETag */
 	return 1;
 }
 
@@ -5433,6 +5834,17 @@ zone_write_after_update(struct auth_zone* z, struct module_env* env,
 			strerror(errno));
 		unlink(tmpfile);
 		return;
+	}
+	{
+		/* remember the file, so that reading it back keeps the etag */
+		struct stat st;
+		if(z->etag[0] && stat(zfilename, &st) == 0) {
+			z->etag_size = st.st_size;
+			z->etag_mtime = st.st_mtime;
+		} else {
+			z->etag_size = -1;
+			z->etag_mtime = 0;
+		}
 	}
 }
 
@@ -5528,8 +5940,23 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 
 	/* apply data */
 	if(xfr->task_transfer->master->http) {
-		if(!apply_http(xfr, z, env->scratch_buffer, etag)) {
-			auth_zone_clear_data(z);
+		int r = apply_http(xfr, z, env->scratch_buffer, etag);
+		if(r != 1) {
+			/* 2: an adblock list was refused, the zone (and the
+			 * list in use) are as they were */
+			if(r == 2) {
+				xfr->task_transfer->content_refused = 1;
+			} else if(!z->isadblock) {
+				auth_zone_clear_data(z);
+				/* the content is gone: a 304 for its ETag
+				 * must not keep the empty zone */
+				z->etag[0] = 0;
+				xfr->have_zone = 0;
+			}
+			/* an adblock list that could not be built (out of
+			 * memory) leaves the list in use and its zone as
+			 * they were, it is tried again like a failed
+			 * download */
 			lock_rw_unlock(&z->lock);
 			verbose(VERB_ALGO, "http from %s: could not store data",
 				xfr->task_transfer->master->host);
@@ -5553,6 +5980,11 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 				" data", xfr->task_transfer->master->host);
 			return 0;
 		}
+	}
+	if(!xfr->task_transfer->master->http) {
+		/* the content came from a primary, an ETag of an earlier
+		 * http download does not name it */
+		z->etag[0] = 0;
 	}
 	xfr->zone_expired = 0;
 	z->zone_expired = 0;
@@ -5584,6 +6016,7 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 		dname_str(xfr->name, zname);
 		verbose(VERB_ALGO, "xfr from %s: ZONEMD failed for %s, transfer is failed", xfr->task_transfer->master->host, zname);
 		xfr->zone_expired = 1;
+		z->etag[0] = 0; /* a 304 must not confirm this content */
 		lock_rw_unlock(&z->lock);
 		return 0;
 	}
@@ -6421,6 +6854,141 @@ xfer_link_data(sldns_buffer* pkt, struct auth_xfer* xfr)
 	return 1;
 }
 
+/** the content itself was refused: another address would serve the same,
+ * end the transfer and wait for the retry time */
+static void
+xfr_transfer_refused(struct auth_xfer* xfr)
+{
+	xfr->task_transfer->content_refused = 0;
+	xfr->task_nextprobe->refused_wait = 1;
+	xfr->task_transfer->scan_specific = NULL;
+	xfr->task_transfer->scan_target = NULL;
+	xfr->task_transfer->scan_addr = NULL;
+	xfr->task_transfer->lookup_target = NULL;
+}
+
+/** task transfer ended well (new content, or a 304 for the content in
+ * use): move to the wait task, or probe again if a notify came in
+ * meanwhile. Called with xfr locked, returns with it unlocked (or
+ * handed to the probe task). */
+static void
+xfr_transfer_succeeded(struct auth_xfer* xfr, struct module_env* env)
+{
+	/* we fetched the zone, move to wait task */
+	xfr_transfer_disown(xfr);
+
+	if(xfr->notify_received && (!xfr->notify_has_serial ||
+		(xfr->notify_has_serial && 
+		xfr_serial_means_update(xfr, xfr->notify_serial)))) {
+		uint32_t sr = xfr->notify_serial;
+		int has_sr = xfr->notify_has_serial;
+		/* we received a notify while probe/transfer was
+		 * in progress.  start a new probe and transfer */
+		xfr->notify_received = 0;
+		xfr->notify_has_serial = 0;
+		xfr->notify_serial = 0;
+		if(!xfr_start_probe(xfr, env, NULL)) {
+			/* if we couldn't start it, already in
+			 * progress; restore notify serial,
+			 * while xfr still locked */
+			xfr->notify_received = 1;
+			xfr->notify_has_serial = has_sr;
+			xfr->notify_serial = sr;
+			lock_basic_unlock(&xfr->lock);
+		}
+		return;
+	} else {
+		/* pick up the nextprobe task and wait (normail wait time) */
+		if(xfr->task_nextprobe->worker == NULL)
+			xfr_set_timeout(xfr, env, 0, 0);
+	}
+	lock_basic_unlock(&xfr->lock);
+}
+
+/** allocation block for http data */
+#define XFER_HTTP_BLOCK 65536
+
+/** Link http data into the worklist of transferred data. The data is a
+ * byte stream, so it is appended to the last block while it fits: a
+ * server that sends the body in many tiny chunks does not cost a list
+ * entry per chunk, the memory stays near the counted size */
+static int
+xfer_link_http_data(sldns_buffer* pkt, struct auth_xfer* xfr)
+{
+	struct auth_chunk* e = xfr->task_transfer->chunks_last;
+	size_t n = sldns_buffer_limit(pkt);
+	if(e && e->cap > e->len && e->cap - e->len >= n) {
+		memcpy(e->data + e->len, sldns_buffer_begin(pkt), n);
+		e->len += n;
+		xfr->task_transfer->chunks_total += n;
+		return 1;
+	}
+	e = (struct auth_chunk*)calloc(1, sizeof(*e));
+	if(!e) return 0;
+	e->next = NULL;
+	e->cap = (n > XFER_HTTP_BLOCK ? n : XFER_HTTP_BLOCK);
+	e->data = (uint8_t*)malloc(e->cap);
+	if(!e->data) {
+		free(e);
+		return 0;
+	}
+	memcpy(e->data, sldns_buffer_begin(pkt), n);
+	e->len = n;
+	if(!xfr->task_transfer->chunks_first)
+		xfr->task_transfer->chunks_first = e;
+	if(xfr->task_transfer->chunks_last)
+		xfr->task_transfer->chunks_last->next = e;
+	xfr->task_transfer->chunks_last = e;
+	xfr->task_transfer->chunks_total += n;
+	return 1;
+}
+
+/** task transfer. The http server answered 304 Not Modified to our
+ * If-None-Match: the content we have is current. If the zone has no
+ * current content (expired, or the ETag is stale), forget the ETag and
+ * treat it as a failed transfer, so the next one fetches the content.
+ * Called with xfr locked, returns with it unlocked. */
+static void
+process_not_modified(struct auth_xfer* xfr, struct module_env* env)
+{
+	struct auth_zone* z;
+	char zname[LDNS_MAX_DOMAINLEN];
+	int current;
+	auth_chunks_delete(xfr->task_transfer);
+	dname_str(xfr->name, zname);
+	lock_basic_unlock(&xfr->lock);
+	if(!xfr_process_reacquire_locks(xfr, env, &z)) {
+		/* the zone is gone; holding xfr lock */
+		xfr_transfer_nextmaster(xfr);
+		xfr_transfer_nexttarget_or_end(xfr, env);
+		return;
+	}
+	/* the ETag is cleared when the content it names is gone or
+	 * failed a check (ZONEMD, a failed download, a zonefile read) */
+	current = (xfr->have_zone && z->data.count > 0 && z->etag[0] != 0);
+	if(current && (xfr->zone_expired || z->zone_expired)) {
+		/* the lease ran out, the server confirms the content */
+		verbose(VERB_ALGO, "auth zone %s http: not modified, the "
+			"expired content is current again", zname);
+		xfr->zone_expired = 0;
+		z->zone_expired = 0;
+	}
+	if(!current)
+		z->etag[0] = 0;
+	lock_rw_unlock(&z->lock);
+	if(current) {
+		verbose(VERB_ALGO, "auth zone %s http: not modified, the "
+			"content is current", zname);
+		xfr->lease_time = *env->now;
+		xfr_transfer_succeeded(xfr, env);
+		return;
+	}
+	verbose(VERB_ALGO, "auth zone %s http: not modified, but there is no "
+		"current content; fetch it again without the ETag", zname);
+	xfr_transfer_nextmaster(xfr);
+	xfr_transfer_nexttarget_or_end(xfr, env);
+}
+
 /** task transfer.  the list of data is complete. process it and if failed
  * move to next master, if succeeded, end the task transfer */
 static void
@@ -6430,48 +6998,24 @@ process_list_end_transfer(struct auth_xfer* xfr, struct module_env* env, char* e
 	if(xfr_process_chunk_list(xfr, env, &ixfr_fail, etag)) {
 		/* it worked! */
 		auth_chunks_delete(xfr->task_transfer);
-
-		/* we fetched the zone, move to wait task */
-		xfr_transfer_disown(xfr);
-
-		if(xfr->notify_received && (!xfr->notify_has_serial ||
-			(xfr->notify_has_serial && 
-			xfr_serial_means_update(xfr, xfr->notify_serial)))) {
-			uint32_t sr = xfr->notify_serial;
-			int has_sr = xfr->notify_has_serial;
-			/* we received a notify while probe/transfer was
-			 * in progress.  start a new probe and transfer */
-			xfr->notify_received = 0;
-			xfr->notify_has_serial = 0;
-			xfr->notify_serial = 0;
-			if(!xfr_start_probe(xfr, env, NULL)) {
-				/* if we couldn't start it, already in
-				 * progress; restore notify serial,
-				 * while xfr still locked */
-				xfr->notify_received = 1;
-				xfr->notify_has_serial = has_sr;
-				xfr->notify_serial = sr;
-				lock_basic_unlock(&xfr->lock);
-			}
-			return;
-		} else {
-			/* pick up the nextprobe task and wait (normail wait time) */
-			if(xfr->task_nextprobe->worker == NULL)
-				xfr_set_timeout(xfr, env, 0, 0);
-		}
-		lock_basic_unlock(&xfr->lock);
+		xfr_transfer_succeeded(xfr, env);
 		return;
 	}
 	/* processing failed */
 	/* when done, delete data from list */
 	auth_chunks_delete(xfr->task_transfer);
-	if(ixfr_fail) {
+	if(xfr->task_transfer->content_refused) {
+		xfr_transfer_refused(xfr);
+	} else if(ixfr_fail) {
 		xfr->task_transfer->ixfr_fail = 1;
 	} else {
 		xfr_transfer_nextmaster(xfr);
 	}
 	xfr_transfer_nexttarget_or_end(xfr, env);
 }
+
+static int auth_xfer_transfer_time_taken(struct auth_xfer* xfr,
+	struct module_env* env);
 
 /** callback for the task_transfer timer */
 void
@@ -6490,6 +7034,17 @@ auth_xfer_transfer_timer_callback(void* arg)
 
 	verbose(VERB_ALGO, "xfr stopped, connection timeout to %s",
 		xfr->task_transfer->master->host);
+	if(xfr->task_transfer->master->http && xfr->max_transfer_time > 0 &&
+		auth_xfer_transfer_time_taken(xfr, env) >=
+		xfr->max_transfer_time) {
+		char zname[LDNS_MAX_DOMAINLEN];
+		dname_str(xfr->name, zname);
+		log_err("auth zone %s transfer http %s/%s exceeded %u msec "
+			"total running time, aborting", zname,
+			xfr->task_transfer->master->host,
+			xfr->task_transfer->master->file,
+			(unsigned)xfr->max_transfer_time);
+	}
 
 	/* see if IXFR caused the failure, if so, try AXFR */
 	if(xfr->task_transfer->on_ixfr) {
@@ -6671,7 +7226,7 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 	if(sldns_buffer_limit(c->buffer) > 0) {
 		verbose(VERB_ALGO, "auth zone http queued up %d bytes",
 			(int)sldns_buffer_limit(c->buffer));
-		if(!xfer_link_data(c->buffer, xfr)) {
+		if(!xfer_link_http_data(c->buffer, xfr)) {
 			verbose(VERB_ALGO, "http stopped to %s, malloc failed",
 				xfr->task_transfer->master->host);
 			goto failed;
@@ -6684,6 +7239,17 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 				zname, xfr->task_transfer->master->host,
 				xfr->task_transfer->master->file,
 				(unsigned)xfr->max_transfer_size);
+			if(xfr->isadblock) {
+				/* a list over the size limit is refused
+				 * content; asking again soon gets it again */
+				auth_chunks_delete(xfr->task_transfer);
+				if(repinfo) repinfo->c = NULL;
+				comm_point_delete(xfr->task_transfer->cp);
+				xfr->task_transfer->cp = NULL;
+				xfr_transfer_refused(xfr);
+				xfr_transfer_nexttarget_or_end(xfr, env);
+				return 0;
+			}
 			goto failed;
 		}
 	}
@@ -6696,7 +7262,9 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 				the routine calling this callback */
 		cp = xfr->task_transfer->cp;
 		xfr->task_transfer->cp = NULL;
-		process_list_end_transfer(xfr, env,
+		if(cp->http_not_modified)
+			process_not_modified(xfr, env);
+		else process_list_end_transfer(xfr, env,
 			(  xfr->task_transfer->master->http && cp->etag[0]
 			?  cp->etag : NULL));
 		comm_point_delete(cp);
@@ -6712,6 +7280,19 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 			xfr->task_transfer->master->file,
 			(unsigned)xfr->max_transfer_time);
 		goto failed;
+	}
+
+	/* the time limit holds for the whole transfer, also while the
+	 * data comes too slowly to call back: keep its timer running */
+	if(xfr->max_transfer_time > 0) {
+		struct timeval t;
+		int left = (int)xfr->max_transfer_time -
+			auth_xfer_transfer_time_taken(xfr, env);
+		if(left < 1)
+			left = 1;
+		t.tv_sec = left/1000;
+		t.tv_usec = (left%1000)*1000;
+		comm_timer_set(xfr->task_transfer->timer, &t);
 	}
 
 	/* if we want to read more messages, setup the commpoint to read
@@ -6735,6 +7316,8 @@ xfr_start_transfer(struct auth_xfer* xfr, struct module_env* env,
 	log_assert(xfr->task_transfer->chunks_last == NULL);
 	xfr->task_transfer->worker = env->worker;
 	xfr->task_transfer->env = env;
+	/* a refusal of an earlier (forced) transfer is not about this one */
+	xfr->task_nextprobe->refused_wait = 0;
 
 	/* init transfer process */
 	/* find that master in the transfer's list of masters? */
@@ -7409,7 +7992,11 @@ xfr_set_timeout(struct auth_xfer* xfr, struct module_env* env,
 	} else {
 		xfr->task_nextprobe->next_probe +=
 			xfr->task_nextprobe->backoff;
+		/* refused content is not fixed by asking again soon */
+		if(failure && xfr->task_nextprobe->refused_wait)
+			xfr->task_nextprobe->next_probe += ADBLOCK_SOA_RETRY;
 	}
+	xfr->task_nextprobe->refused_wait = 0;
 
 	if(!xfr->task_nextprobe->timer) {
 		xfr->task_nextprobe->timer = comm_timer_create(
@@ -7531,6 +8118,7 @@ auth_xfer_new(struct auth_zone* z)
 	xfr->dclass = z->dclass;
 	xfr->max_transfer_size = z->max_transfer_size;
 	xfr->max_transfer_time = z->max_transfer_time;
+	xfr->isadblock = z->isadblock;
 
 	xfr->task_nextprobe = (struct auth_nextprobe*)calloc(1,
 		sizeof(struct auth_nextprobe));
@@ -8493,6 +9081,7 @@ static void auth_zone_zonemd_fail(struct auth_zone* z, struct module_env* env,
 	/* expired means the zone gives servfail and is not used by
 	 * lookup if fallback_enabled*/
 	z->zone_expired = 1;
+	z->etag[0] = 0; /* a 304 must not confirm this content */
 }
 
 /**

@@ -1,0 +1,132 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	adblock-ttl: 60
+
+adblock:
+	name: "list1.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_ttl.list
+TEMPFILE_CONTENTS adblock_ttl.list
+||ads.blocked.adtest^
+||tracker.blocked.adtest^
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: adblock-ttl sets the TTL of blocked answers
+
+RANGE_BEGIN 0 1000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.cloak.adtest. IN A
+SECTION ANSWER
+www.cloak.adtest. 3600 IN CNAME tracker.blocked.adtest.
+tracker.blocked.adtest. 3600 IN A 5.6.7.8
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+tracker.blocked.adtest. IN A
+SECTION ANSWER
+tracker.blocked.adtest. 3600 IN A 5.6.7.8
+ENTRY_END
+RANGE_END
+
+; blocked by the query name: A
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ads.blocked.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ads.blocked.adtest. IN A
+SECTION ANSWER
+ads.blocked.adtest. 60 IN A 0.0.0.0
+ENTRY_END
+
+; AAAA
+STEP 3 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ads.blocked.adtest. IN AAAA
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ads.blocked.adtest. IN AAAA
+SECTION ANSWER
+ads.blocked.adtest. 60 IN AAAA ::
+ENTRY_END
+
+; NODATA: the SOA TTL and its minimum are 60
+STEP 5 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+ads.blocked.adtest. IN TXT
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+ads.blocked.adtest. IN TXT
+SECTION AUTHORITY
+ads.blocked.adtest. 60 IN SOA localhost. nobody.invalid. 100500 1800 900 604800 60
+ENTRY_END
+
+; blocked by the answer (CNAME target)
+STEP 7 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.cloak.adtest. IN A
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.cloak.adtest. IN A
+SECTION ANSWER
+www.cloak.adtest. 60 IN A 0.0.0.0
+ENTRY_END
+
+; and from the cache
+STEP 9 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.cloak.adtest. IN A
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.cloak.adtest. IN A
+SECTION ANSWER
+www.cloak.adtest. 60 IN A 0.0.0.0
+ENTRY_END
+
+SCENARIO_END

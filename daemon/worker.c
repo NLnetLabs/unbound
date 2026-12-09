@@ -59,6 +59,8 @@
 #include "services/cache/infra.h"
 #include "services/cache/dns.h"
 #include "services/authzone.h"
+#include "adblock/adblock.h"
+#include "adblock/adb_regex.h"
 #include "services/mesh.h"
 #include "services/localzone.h"
 #include "services/rpz.h"
@@ -589,6 +591,90 @@ deleg_remove_nonsecure_additional(struct reply_info* rep)
 	}
 }
 
+/** the adblock engine, if there are adblock lists */
+static struct adblock*
+worker_adblock(struct worker* worker)
+{
+	if(!worker->env.auth_zones || !worker->env.auth_zones->adblock ||
+		worker->env.auth_zones->adblock->num == 0)
+		return NULL;
+	return worker->env.auth_zones->adblock;
+}
+
+/**
+ * Check a client query against the adblock lists by its name and answer
+ * it when it is blocked.
+ * @return 1 if answered (in c->buffer).
+ */
+static int
+worker_adblock_query(struct worker* worker, struct query_info* qinfo,
+	struct edns_data* edns, struct comm_reply* repinfo,
+	struct comm_point* c)
+{
+	struct adblock* ab = worker_adblock(worker);
+	struct adblock_match m;
+	struct reply_info* rep;
+	uint16_t udpsize = edns->udp_size;
+	uint16_t id = *(uint16_t*)sldns_buffer_begin(c->buffer);
+	uint16_t flags = sldns_buffer_read_u16_at(c->buffer, 2);
+	if(!ab || adblock_check_query(ab, qinfo, &repinfo->client_addr,
+		repinfo->client_addrlen, &worker->env.adblock_scratch, &m)
+		!= adblock_block)
+		return 0;
+	adblock_log_block(ab, &m, qinfo, &repinfo->client_addr,
+		repinfo->client_addrlen);
+	rep = adblock_blocked_reply(ab, qinfo, &m, worker->scratchpad, 0);
+	edns->edns_version = EDNS_ADVERTISED_VERSION;
+	edns->udp_size = EDNS_ADVERTISED_SIZE;
+	edns->ext_rcode = 0;
+	edns->bits &= EDNS_DO;
+	if(ab->ede)
+		EDNS_OPT_LIST_APPEND_EDE(&edns->opt_list_out,
+			worker->scratchpad, LDNS_EDE_BLOCKED, "");
+	if(!rep || !inplace_cb_reply_local_call(&worker->env, qinfo, NULL,
+		rep, LDNS_RCODE_NOERROR, edns, repinfo, worker->scratchpad,
+		worker->env.now_tv) || !reply_info_answer_encode(qinfo, rep,
+		id, flags, c->buffer, 0, 0, worker->scratchpad, udpsize, edns,
+		(int)(edns->bits & EDNS_DO), 0)) {
+		error_encode(c->buffer, LDNS_RCODE_SERVFAIL, qinfo, id, flags,
+			edns);
+	}
+	return 1;
+}
+
+/**
+ * Check the answer to a client query against the adblock lists.
+ * @param rep: the answer; replaced with the blocked answer if blocked.
+ * @param timenow: time base of the TTLs in rep (now for the cache, 0
+ *	for a message with relative TTLs).
+ * @return 0 on malloc failure.
+ */
+static int
+worker_adblock_reply(struct worker* worker, struct query_info* qinfo,
+	struct reply_info** rep, time_t timenow, struct edns_data* edns,
+	struct comm_reply* repinfo, int* blocked)
+{
+	struct adblock* ab = worker_adblock(worker);
+	struct adblock_match m;
+	struct reply_info* b;
+	*blocked = 0;
+	if(!ab || !*rep || !adblock_check_reply(ab, qinfo, *rep,
+		&repinfo->client_addr, repinfo->client_addrlen,
+		&worker->env.adblock_scratch, &m))
+		return 1;
+	adblock_log_block(ab, &m, qinfo, &repinfo->client_addr,
+		repinfo->client_addrlen);
+	if(!(b = adblock_blocked_reply(ab, qinfo, &m, worker->scratchpad,
+		timenow)))
+		return 0;
+	if(ab->ede)
+		EDNS_OPT_LIST_APPEND_EDE(&edns->opt_list_out,
+			worker->scratchpad, LDNS_EDE_BLOCKED, "");
+	*rep = b;
+	*blocked = 1;
+	return 1;
+}
+
 /** answer nonrecursive query from the cache */
 static int
 answer_norec_from_cache(struct worker* worker, struct query_info* qinfo,
@@ -676,6 +762,14 @@ answer_norec_from_cache(struct worker* worker, struct query_info* qinfo,
 	edns->bits &= EDNS_DO;
 	if(worker->env.cfg->disable_edns_do && (edns->bits & EDNS_DO))
 		edns->edns_present = 0;
+	{
+		int blocked = 0;
+		if(!worker_adblock_reply(worker, qinfo, &msg->rep, 0, edns,
+			repinfo, &blocked))
+			return 0;
+		if(blocked)
+			secure = 0;
+	}
 	if(!inplace_cb_reply_cache_call(&worker->env, qinfo, NULL, msg->rep,
 		(int)(flags&LDNS_RCODE_MASK), edns, repinfo, worker->scratchpad,
 		worker->env.now_tv))
@@ -913,6 +1007,14 @@ answer_from_cache(struct worker* worker, struct query_info* qinfo,
 				goto bail_out;
 		}
 	} else {
+		int blocked = 0;
+		if(!worker_adblock_reply(worker, qinfo, &encode_rep, timenow,
+			edns, repinfo, &blocked))
+			goto bail_out;
+		if(blocked) {
+			*is_secure_answer = 0;
+			*is_expired_answer = 0;
+		}
 		if(*is_expired_answer == 1 &&
 			worker->env.cfg->ede_serve_expired && worker->env.cfg->ede) {
 			EDNS_OPT_LIST_APPEND_EDE(&edns->opt_list_out,
@@ -1943,6 +2045,12 @@ worker_handle_request(struct comm_point* c, void* arg, int error,
 		goto send_reply;
 	}
 
+	/* adblock lists: a blocked query name is answered here */
+	if(worker_adblock_query(worker, &qinfo, &edns, repinfo, c)) {
+		regional_free_all(worker->scratchpad);
+		goto send_reply;
+	}
+
 	/* If we've found a local alias, replace the qname with the alias
 	 * target before resolving it. */
 	if(qinfo.local_alias) {
@@ -2540,6 +2648,7 @@ worker_delete(struct worker* worker)
 	comm_base_delete(worker->base);
 	ub_randfree(worker->rndstate);
 	/* don't touch worker->alloc, as it's maintained in daemon */
+	adb_regex_scratch_delete(worker->env.adblock_scratch);
 	regional_destroy(worker->env.scratch);
 	regional_destroy(worker->scratchpad);
 	/* The thread id can reference this worker's id value, so clear it. */

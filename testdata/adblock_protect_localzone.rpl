@@ -1,0 +1,74 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	; no local data: queries under it are resolved as usual
+	local-zone: "lan.adtest." transparent
+
+adblock:
+	name: "list1.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_protect_localzone.list
+TEMPFILE_CONTENTS adblock_protect_localzone.list
+! rules that match names the config uses; they must not block them
+||lan.adtest^
+! a rule for a name the config does not use: it blocks
+||other.adtest^
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: names of the config (local-zone) are not blocked
+
+RANGE_BEGIN 0 1000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+nas.lan.adtest. IN A
+SECTION ANSWER
+nas.lan.adtest. 3600 IN A 10.1.1.3
+ENTRY_END
+RANGE_END
+
+; a name under the local-zone
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+nas.lan.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+nas.lan.adtest. IN A
+SECTION ANSWER
+nas.lan.adtest. 3600 IN A 10.1.1.3
+ENTRY_END
+
+; a name the config does not use is blocked
+STEP 3 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.other.adtest. IN A
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.other.adtest. IN A
+SECTION ANSWER
+www.other.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+SCENARIO_END
