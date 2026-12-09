@@ -39,6 +39,8 @@
 	  the report.
 	- The code repository continues with 1.26.4 under development,
 	  that includes the changes from before the 1.26.3 commits.
+	- Introduce -a to makedist.sh for pinning and checking the autoconf
+	  version when releasing.
 
 1 December 2026: Yorgos
 	- Update format for man page default values, mainly for HTML output.
