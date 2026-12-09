@@ -1,3 +1,45 @@
+9 December 2026: Yorgos
+	- Release of 1.26.3 with the following security fixes.
+	- Fix CVE-2026-129515, Crash on empty CNAME RRset on ANY and RRSIG
+	  queries. Thanks to Yuheng Zhang and Jianjun Chen (Tsinghua
+	  University) for the report.
+	- Fix CVE-2026-129554, Possible heap use-after-free when a client
+	  query over a stream transport is jostled out. Thanks to Kenichi
+	  Suzuki (Internet Initiative Japan Inc.) for the report. Thanks to
+	  JPCERT/CC for the coordination.
+	- Fix CVE-2026-131913, CONNECTION_CLOSE with empty reason crashes the
+	  DNS-over-QUIC logging path at verbosity 3 and above. Thanks to Yuqi
+	  Qiu and Xiang Li (Nankai University, AOSP Lab) for the report.
+	- Fix CVE-2026-133557, Possible arbitrary code execution via the
+	  DNS-over-QUIC acknowledgment callback. Thanks to OpenAI Security
+	  Research for the report. Thanks to huhpn (Independent Security
+	  Researcher) for the report. Thanks to Ben Morris (Anthropic) for
+	  the report.
+	- Fix CVE-2026-133569, Possible arbitrary code execution when jostling
+	  a DNS-over-QUIC stream. Thanks to Adel Karimi (Perplexity) for the
+	  report. Thanks to OpenAI Security Research for the report.
+	- Fix CVE-2026-133572, Leak of uninitialized heap memory on the
+	  cleartext error path of DNSCrypt processing. Thanks to Dubh3 for
+	  the report.
+	- Fix CVE-2026-134904, Possible crash when combining fast_reload,
+	  respip and tags. Thanks to Qifan Zhang (Palo Alto Networks) for the
+	  report. Thanks to Yuqi Qiu and Xiang Li (Nankai University, AOSP Lab)
+	  for the report.
+	- Fix CVE-2026-134909, Race condition on TCP outbound traffic could
+	  lead to denial of service. Thanks to Yuqi Qiu and Xiang Li (Nankai
+	  University, AOSP Lab) for the report.
+	- Fix CVE-2026-134912, Case-sensitive comparison for DNS64 PTR
+	  query can partially deny synthesis. Thanks to Qifan Zhang (Palo Alto
+	  Networks) for the report.
+	- Fix CVE-2026-134918, Possible crash when combining fast_reload and
+	  logically malformed configuration. Thanks to Qifan Zhang (Palo Alto
+	  Networks) for the report.
+	- Fix CVE-2026-137154, Possible denial of service with
+	  tcp-connection-limit. Thanks to Qifan Zhang (Palo Alto Networks) for
+	  the report.
+	- The code repository continues with 1.26.4 under development,
+	  that includes the changes from before the 1.26.3 commits.
+
 1 December 2026: Yorgos
 	- Update format for man page default values, mainly for HTML output.
 
