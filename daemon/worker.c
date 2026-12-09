@@ -1544,6 +1544,7 @@ worker_handle_request(struct comm_point* c, void* arg, int error,
 				repinfo->client_addrlen);
 			if(check_result.value != -1) {
 				query_error(c->buffer, check_result.value, 0);
+				sldns_buffer_copy(c->dnscrypt_buffer, c->buffer);
 				return 1;
 			}
 			comm_point_drop_reply(repinfo);
