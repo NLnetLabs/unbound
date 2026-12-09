@@ -5539,6 +5539,44 @@ fr_printmem(struct fast_reload_thread* fr,
 	return 1;
 }
 
+/** Find the acls for the ports */
+static void
+ct_ports_find_acl(struct acl_list* list, struct listen_port* port_list)
+{
+	int net;
+	struct acl_addr* acl_node;
+	for(; port_list; port_list=port_list->next) {
+
+		if(!port_list->socket) {
+			/* This is mainly for testbound where port_list is
+			 * empty. */
+			continue;
+		}
+		net = (addr_is_ip6(
+			(struct sockaddr_storage*)port_list->socket->addr,
+			port_list->socket->addrlen)?128:32);
+		acl_node=(struct acl_addr*)addr_tree_find(&list->tree,
+			(struct sockaddr_storage*)port_list->socket->addr,
+			port_list->socket->addrlen, net);
+		port_list->socket->acl = acl_node;
+	}
+}
+
+/** Set up the deferred acl for the ports. It was previously not
+ * set up, to not make edits to the live server yet. */
+static void
+ct_acl_interface_ports_find_acls(struct acl_list* acl_interface,
+	struct daemon* daemon)
+{
+	ct_ports_find_acl(acl_interface, daemon->ports[0]);
+	if(daemon->reuseport) {
+		size_t i;
+		for(i=1; i<daemon->num_ports; i++) {
+			ct_ports_find_acl(acl_interface, daemon->ports[i]);
+		}
+	}
+}
+
 /** fast reload thread, setup the acl_interface for the ports that
  * the server has. */
 static int
@@ -5547,13 +5585,15 @@ ct_acl_interface_setup_ports(struct acl_list* acl_interface,
 {
 	/* clean acl_interface */
 	acl_interface_init(acl_interface);
-	if(!setup_acl_for_ports(acl_interface, daemon->ports[0]))
+	/* Defer the set up of port_list->socket->acl, the change to the
+	 * running server is made later. */
+	if(!setup_acl_for_ports(acl_interface, daemon->ports[0], 1))
 		return 0;
 	if(daemon->reuseport) {
 		size_t i;
 		for(i=1; i<daemon->num_ports; i++) {
 			if(!setup_acl_for_ports(acl_interface,
-				daemon->ports[i]))
+				daemon->ports[i], 1))
 				return 0;
 		}
 	}
@@ -6819,6 +6859,7 @@ fr_reload_config(struct fast_reload_thread* fr, struct config_file* newcfg,
 	hints_swap_tree(env->hints, ct->hints);
 	views_swap_tree(env->views, ct->views);
 	acl_list_swap_tree(daemon->acl, ct->acl);
+	ct_acl_interface_ports_find_acls(ct->acl_interface, daemon);
 	acl_list_swap_tree(daemon->acl_interface, ct->acl_interface);
 	tcl_list_swap_tree(daemon->tcl, ct->tcl);
 	local_zones_swap_tree(daemon->local_zones, ct->local_zones);
