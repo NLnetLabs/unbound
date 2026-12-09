@@ -478,7 +478,7 @@ int remote_accept_callback(struct comm_point* c, void* arg, int err,
 		return 0;
 	}
 	/* perform the accept */
-	newfd = comm_point_perform_accept(c, &addr, &addrlen);
+	newfd = comm_point_perform_accept(c, &addr, &addrlen, NULL);
 	if(newfd == -1)
 		return 0;
 	/* create new commpoint unless we are servicing already */
@@ -5954,6 +5954,7 @@ fr_construct_from_config(struct fast_reload_thread* fr,
 	if(fr->worker->daemon->tcl->tree.count != 0)
 		fr->worker->daemon->fast_reload_tcl_has_changes = 1;
 	else	fr->worker->daemon->fast_reload_tcl_has_changes = 0;
+	fr->old_tcl_region = fr->worker->daemon->tcl->region;
 	if(fr_poll_for_quit(fr))
 		return 1;
 
@@ -7758,9 +7759,10 @@ fr_worker_pickup_mesh(struct worker* worker)
  * Remove the old tcl_addr entries from the open connections.
  * They are only incremented when an accept is performed on a tcp comm point.
  * @param front: listening comm ports of the worker.
+ * @param old_tcl_region: the old tcl_list region to remove references for.
  */
 static void
-tcl_remove_old(struct listen_dnsport* front)
+tcl_remove_old(struct listen_dnsport* front, struct regional* old_tcl_region)
 {
 	struct listen_list* l;
 	l = front->cps;
@@ -7768,7 +7770,8 @@ tcl_remove_old(struct listen_dnsport* front)
 		if(l->com->type == comm_tcp_accept) {
 			int i;
 			for(i=0; i<l->com->max_tcp_count; i++) {
-				if(l->com->tcp_handlers[i]->tcl_addr) {
+				if(l->com->tcp_handlers[i]->tcl_addr &&
+					l->com->tcp_handlers[i]->tcl_addr->region == old_tcl_region) {
 					/* Because the increment of the
 					 * connection limit was in the old
 					 * tcl list, the new list does not
@@ -8183,7 +8186,8 @@ fast_reload_worker_pickup_changes(struct worker* worker)
 	/* If the tcp connection limit has changed, the open connections
 	 * need to remove their reference for the old tcp limits counters. */
 	if(worker->daemon->fast_reload_tcl_has_changes)
-		tcl_remove_old(worker->front);
+		tcl_remove_old(worker->front,
+			worker->daemon->fast_reload_thread->old_tcl_region);
 
 	/* If there are zonemd lookups, but the zone was deleted, the
 	 * lookups should be cancelled. */

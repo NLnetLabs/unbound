@@ -3056,7 +3056,8 @@ comm_point_slow_accept(struct comm_point* c, int msec)
 }
 
 int comm_point_perform_accept(struct comm_point* c,
-	struct sockaddr_storage* addr, socklen_t* addrlen)
+	struct sockaddr_storage* addr, socklen_t* addrlen,
+	struct tcl_addr** hdl_tcl_addr)
 {
 	int new_fd;
 	*addrlen = (socklen_t)sizeof(*addr);
@@ -3141,15 +3142,23 @@ int comm_point_perform_accept(struct comm_point* c,
 			*addrlen);
 		return -1;
 	}
-	if(c->tcp_conn_limit && c->type == comm_tcp_accept) {
-		c->tcl_addr = tcl_addr_lookup(c->tcp_conn_limit, addr, *addrlen);
-		if(!tcl_new_connection(c->tcl_addr)) {
+	if(c->tcp_conn_limit && c->type == comm_tcp_accept && hdl_tcl_addr) {
+		/* put the per-netblock TCP-connection-limit handle on the handler so that
+		 * comm_point_close() on the handler decrements the count on close */
+		struct tcl_addr* ta;
+		ta = tcl_addr_lookup(c->tcp_conn_limit, addr, *addrlen);
+		if(!tcl_new_connection(ta)) {
 			if(verbosity >= 3)
 				log_err_addr("accept rejected",
 				"connection limit exceeded", addr, *addrlen);
 			sock_close(new_fd);
+			*hdl_tcl_addr = NULL;
 			return -1;
 		}
+		*hdl_tcl_addr = ta;
+	} else {
+		if(hdl_tcl_addr)
+			*hdl_tcl_addr = NULL;
 	}
 #ifndef HAVE_ACCEPT4
 	fd_set_nonblock(new_fd);
@@ -3381,7 +3390,7 @@ comm_point_tcp_accept_callback(int fd, short event, void* arg)
 	log_assert(fd != -1);
 	(void)fd;
 	new_fd = comm_point_perform_accept(c, &c_hdl->repinfo.remote_addr,
-		&c_hdl->repinfo.remote_addrlen);
+		&c_hdl->repinfo.remote_addrlen, &c_hdl->tcl_addr);
 	if(new_fd == -1) {
 #ifdef HAVE_NGHTTP2
 		if(c_hdl->type == comm_http && c_hdl->h2_session)
@@ -3389,10 +3398,6 @@ comm_point_tcp_accept_callback(int fd, short event, void* arg)
 #endif
 		return;
 	}
-	/* move per-netblock TCP-connection-limit handle to the handler so that
-	 * comm_point_close() on the handler decrements the count on close */
-	c_hdl->tcl_addr = c->tcl_addr;
-	c->tcl_addr = NULL;
 	/* Copy remote_address to client_address.
 	 * Simplest way/time for streams to do that. */
 	c_hdl->repinfo.client_addrlen = c_hdl->repinfo.remote_addrlen;

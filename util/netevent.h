@@ -862,12 +862,14 @@ void comm_signal_delete(struct comm_signal* comsig);
  * @param c: commpoint with accept fd.
  * @param addr: remote end returned here.
  * @param addrlen: length of remote end returned here.
+ * @param hdl_tcl_addr: the place for the tcp connection limit handle.
  * @return new fd, or -1 on error.
  *	if -1, error message has been printed if necessary, simply drop
  *	out of the reading handler.
  */
 int comm_point_perform_accept(struct comm_point* c,
-	struct sockaddr_storage* addr, socklen_t* addrlen);
+	struct sockaddr_storage* addr, socklen_t* addrlen,
+	struct tcl_addr** hdl_tcl_addr);
 
 /**** internal routines ****/
 
