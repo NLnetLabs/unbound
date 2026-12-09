@@ -4578,8 +4578,10 @@ doq_log_printf_cb(void* ATTR_UNUSED(user_data), const char* fmt, ...)
 	char buf[1024];
 	va_list ap;
 	va_start(ap, fmt);
-	vsnprintf(buf, sizeof(buf), fmt, ap);
-	verbose(VERB_ALGO, "libngtcp2: %s", buf);
+	if(fmt) {
+		vsnprintf(buf, sizeof(buf), fmt, ap);
+		verbose(VERB_ALGO, "libngtcp2: %s", buf);
+	}
 	va_end(ap);
 }
 
