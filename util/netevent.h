@@ -734,6 +734,9 @@ void comm_point_send_reply(struct comm_reply* repinfo);
  */
 void comm_point_drop_reply(struct comm_reply* repinfo);
 
+/** If the reply has been dropped, the comm point is closed. */
+int comm_point_is_drop(struct comm_reply* repinfo);
+
 /**
  * Send an udp message over a commpoint.
  * @param c: commpoint to send it from.

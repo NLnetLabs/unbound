@@ -7032,6 +7032,43 @@ comm_point_drop_reply(struct comm_reply* repinfo)
 	reclaim_tcp_handler(repinfo->c);
 }
 
+int comm_point_is_drop(struct comm_reply* repinfo)
+{
+	if(!repinfo)
+		return 0;
+	if(repinfo->c->type == comm_udp)
+		return 0;
+	if(repinfo->c->tcp_req_info)
+		return repinfo->c->tcp_req_info->is_drop;
+	if(repinfo->c->type == comm_http) {
+		if(repinfo->c->h2_session)
+			return repinfo->c->h2_session->is_drop;
+		/* Check c.fd to see if the comm point is closed. */
+#ifdef HAVE_NGTCP2
+	} else if(repinfo->c->doq_socket) {
+		struct doq_conn* conn;
+		struct doq_stream* stream;
+		int stream_is_closed;
+		if(!doq_lookup_conn_stream(repinfo, repinfo->c, &conn, &stream, 1))
+			/* The connection or stream is gone. */
+			return 1;
+		stream_is_closed = stream->is_closed;
+		if(!repinfo->c->doq_socket->current_conn ||
+			repinfo->c->doq_socket->current_conn != conn) {
+			/* Not inside callbacks, we have our own lock on conn.
+			 * Release it. */
+			lock_basic_unlock(&conn->lock);
+		}
+		if(stream_is_closed)
+			return 1;
+#endif
+	}
+	/* comm_point_close sets the fd to -1. */
+	if(repinfo->c->fd == -1)
+		return 1;
+	return 0;
+}
+
 void
 comm_point_stop_listening(struct comm_point* c)
 {
