@@ -6481,29 +6481,29 @@ fr_atomic_copy_cfg(struct config_file* oldcfg, struct config_file* cfg,
 	COPY_VAR_ptr(local_zone_overrides);
 	COPY_VAR_int(unblock_lan_zones);
 	COPY_VAR_int(insecure_lan_zones);
-	/* These reference tags
-	COPY_VAR_ptr(local_zone_tags);
-	COPY_VAR_ptr(acl_tags);
-	COPY_VAR_ptr(acl_tag_actions);
-	COPY_VAR_ptr(acl_tag_datas);
-	*/
+	{
+		/* The respip module state keeps a pointer to the array, but
+		 * respip_set_swap_tree re-points it at newcfg's array, so the
+		 * copy is required, of tagname and num_tags. */
+		COPY_VAR_ptr(tagname);
+		COPY_VAR_int(num_tags);
+		/* These reference tags. They are copied with tagname and
+		 * num_tags, above, so that the tag numbers in cfg match the
+		 * tag names. */
+		COPY_VAR_ptr(local_zone_tags);
+		COPY_VAR_ptr(acl_tags);
+		COPY_VAR_ptr(acl_tag_actions);
+		COPY_VAR_ptr(acl_tag_datas);
+		COPY_VAR_ptr(interface_tags);
+		COPY_VAR_ptr(interface_tag_actions);
+		COPY_VAR_ptr(interface_tag_datas);
+		COPY_VAR_ptr(respip_tags);
+	}
 	COPY_VAR_ptr(acl_view);
 	COPY_VAR_ptr(interface_actions);
-	/* These reference tags
-	COPY_VAR_ptr(interface_tags);
-	COPY_VAR_ptr(interface_tag_actions);
-	COPY_VAR_ptr(interface_tag_datas);
-	*/
 	COPY_VAR_ptr(interface_view);
-	/* This references tags
-	COPY_VAR_ptr(respip_tags);
-	*/
 	COPY_VAR_ptr(respip_actions);
 	COPY_VAR_ptr(respip_data);
-	/* Not copied because the length and items could then not match.
-	 * also the respip module keeps a pointer to the array in its state.
-	   tagname, num_tags
-	*/
 	COPY_VAR_int(remote_control_enable);
 	/* The first is used to walk through the list but last is
 	 * only used during config read. */
@@ -8312,6 +8312,10 @@ fr_main_perform_reload_nopause_poll(struct fast_reload_thread* fr)
 
 	/* Wait for the other threads to ack. */
 	fr_read_ack_from_workers(fr);
+	if(fr->worker->daemon->fast_reload_drop_mesh) {
+		verbose(VERB_ALGO, "worker: drop mesh queries after reload");
+		mesh_delete_all(fr->worker->env.mesh);
+	}
 	fast_reload_worker_pickup_changes(fr->worker);
 
 	/* Send ack to fast reload thread. */
