@@ -103,6 +103,15 @@ for input in $PRE/testdata/*.rpl $PRE/testdata/*.crpl; do
 		fi
 	fi
 
+	# detect if PCRE2 is needed (regex rules of adblock lists)
+	if echo $cleaninput | grep pcre2 >/dev/null 2>&1; then
+		if $PRE/testbound -x >/dev/null 2>&1; then
+			: # PCRE2 is supported
+		else
+			continue
+		fi
+	fi
+
 	# detect if IPSECMOD is needed
 	if echo $cleaninput | grep ipsecmod >/dev/null 2>&1; then
 		if $PRE/testbound -i >/dev/null 2>&1; then

@@ -1661,17 +1661,27 @@ if test x_$withval = x_yes -o x_$withval != x_no; then
             if test -f "$dir/include/pcre2.h"; then
 		found_libpcre2="yes"
 		dnl assume /usr is in default path.
-		dnl Put it first: the library must be the one of this header,
-		dnl and another -L before it can hold an older libpcre2-8 (the
-		dnl macOS SDK of --with-libexpat has a link stub of the system's
-		dnl PCRE2, without a header).
 		if test "$dir" != "/usr"; then
-                    CPPFLAGS="-I$dir/include $CPPFLAGS"
-		    LDFLAGS="-L$dir/lib $LDFLAGS"
+                    CPPFLAGS="$CPPFLAGS -I$dir/include"
+		    LDFLAGS="$LDFLAGS -L$dir/lib"
 		fi
 		AC_MSG_RESULT(found in $dir)
 		AC_DEFINE([HAVE_PCRE2], [1], [Define this to use libpcre2-8 for the regex rules of adblock lists.])
-		LIBS="$LIBS -lpcre2-8"
+		dnl Link the shared library of this header by its path (as
+		dnl -Wl, so that libtool passes it on): a -L before this one
+		dnl can hold another libpcre2-8 (the macOS SDK of
+		dnl --with-libexpat has a link stub of the system's older
+		dnl PCRE2, without a header).
+		pcre2lib="-lpcre2-8"
+		if test "$dir" != "/usr"; then
+		    for f in "$dir/lib/libpcre2-8.dylib" "$dir/lib/libpcre2-8.so"; do
+			if test -f "$f"; then
+			    pcre2lib="-Wl,$f"
+			    break
+			fi
+		    done
+		fi
+		LIBS="$LIBS $pcre2lib"
                 break;
             fi
     done

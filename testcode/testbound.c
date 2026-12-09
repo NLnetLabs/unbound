@@ -86,6 +86,7 @@ testbound_usage(void)
 	printf("-e 	detect ECDSA support (exit code 0 or 1)\n");
 	printf("-c 	detect CLIENT_SUBNET support (exit code 0 or 1)\n");
 	printf("-i 	detect IPSECMOD support (exit code 0 or 1)\n");
+	printf("-x 	detect PCRE2 support, for adblock regex rules (exit code 0 or 1)\n");
 	printf("-s 	testbound self-test - unit test of testbound parts.\n");
 	printf("-o str  unbound commandline options separated by spaces.\n");
 	printf("Version %s\n", PACKAGE_VERSION);
@@ -402,7 +403,7 @@ main(int argc, char* argv[])
 	pass_argc = 1;
 	pass_argv[0] = "unbound";
 	add_opts("-d", &pass_argc, pass_argv);
-	while( (c=getopt(argc, argv, "12egciho:p:s")) != -1) {
+	while( (c=getopt(argc, argv, "12egcixho:p:s")) != -1) {
 		switch(c) {
 		case 's':
 			free(pass_argv[1]);
@@ -468,6 +469,15 @@ main(int argc, char* argv[])
 			exit(0);
 #else
 			printf("IPSECMOD not supported\n");
+			exit(1);
+#endif
+			break;
+		case 'x':
+#ifdef HAVE_PCRE2
+			printf("PCRE2 supported\n");
+			exit(0);
+#else
+			printf("PCRE2 not supported\n");
 			exit(1);
 #endif
 			break;

@@ -13,7 +13,6 @@ TEMPFILE_CONTENTS adblock_answer.list
 ! answer checks: CNAME targets and addresses
 ||tracker.blocked.adtest^
 ||1.2.3.4^
-/^188\.42\.84\./
 @@||allowed.adtest^
 TEMPFILE_END
 
@@ -177,39 +176,6 @@ SECTION QUESTION
 ip2.adtest. IN A
 SECTION ANSWER
 ip2.adtest. 3600 IN A 11.2.3.4
-ENTRY_END
-
-; an A answer with an address a regex rule blocks: /^188\.42\.84\./
-STEP 31 QUERY
-ENTRY_BEGIN
-REPLY RD
-SECTION QUESTION
-re.adtest. IN A
-ENTRY_END
-STEP 32 CHECK_OUT_QUERY
-ENTRY_BEGIN
-MATCH qname qtype opcode
-SECTION QUESTION
-re.adtest. IN A
-ENTRY_END
-STEP 33 REPLY
-ENTRY_BEGIN
-MATCH opcode qtype qname
-ADJUST copy_id
-REPLY QR RD RA NOERROR
-SECTION QUESTION
-re.adtest. IN A
-SECTION ANSWER
-re.adtest. 3600 IN A 188.42.84.7
-ENTRY_END
-STEP 34 CHECK_ANSWER
-ENTRY_BEGIN
-MATCH all ttl
-REPLY QR RD RA NOERROR
-SECTION QUESTION
-re.adtest. IN A
-SECTION ANSWER
-re.adtest. 10 IN A 0.0.0.0
 ENTRY_END
 
 ; an AAAA answer with an IPv4-mapped address is checked as dotted IPv4

@@ -22585,16 +22585,25 @@ printf %s "checking for libpcre2-8... " >&6; }
    for dir in $withval ; do
             if test -f "$dir/include/pcre2.h"; then
 		found_libpcre2="yes"
-												if test "$dir" != "/usr"; then
-                    CPPFLAGS="-I$dir/include $CPPFLAGS"
-		    LDFLAGS="-L$dir/lib $LDFLAGS"
+				if test "$dir" != "/usr"; then
+                    CPPFLAGS="$CPPFLAGS -I$dir/include"
+		    LDFLAGS="$LDFLAGS -L$dir/lib"
 		fi
 		{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: found in $dir" >&5
 printf "%s\n" "found in $dir" >&6; }
 
 printf "%s\n" "#define HAVE_PCRE2 1" >>confdefs.h
 
-		LIBS="$LIBS -lpcre2-8"
+												pcre2lib="-lpcre2-8"
+		if test "$dir" != "/usr"; then
+		    for f in "$dir/lib/libpcre2-8.dylib" "$dir/lib/libpcre2-8.so"; do
+			if test -f "$f"; then
+			    pcre2lib="-Wl,$f"
+			    break
+			fi
+		    done
+		fi
+		LIBS="$LIBS $pcre2lib"
                 break;
             fi
     done

@@ -1,0 +1,111 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+
+; The checks of the regex rules of a list (needs PCRE2): a cheap regex is
+; taken, a list with a regex that backtracks to its limit on a crafted
+; name is refused (its probe rule has no effect).
+adblock:
+	name: "good.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_pcre2_refused_good.list
+TEMPFILE_CONTENTS adblock_pcre2_refused_good.list
+! a list that passes the checks
+||good.blocked.adtest^
+! a regex that is cheap on any name
+/^good-rx[0-9]+\.adtest$/
+TEMPFILE_END
+; refused: a regex that backtracks to its limit on a crafted name (a
+; client could make every query slow)
+adblock:
+	name: "bad-backtrack.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_pcre2_refused_bad-backtrack.list
+TEMPFILE_CONTENTS adblock_pcre2_refused_bad-backtrack.list
+||probe9.blocked.adtest^
+/(a|aa)+$/
+TEMPFILE_END
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: regex rules of a list are checked (needs PCRE2)
+
+RANGE_BEGIN 0 1000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+SECTION ANSWER
+probe9.blocked.adtest. 3600 IN A 10.0.0.9
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. IN A
+SECTION ANSWER
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. 3600 IN A 10.0.1.4
+ENTRY_END
+RANGE_END
+
+; the good list is used, its regex too
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+good-rx7.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+good-rx7.adtest. IN A
+SECTION ANSWER
+good-rx7.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+; list bad-regex (a backtracking regex) is refused: its probe rule does
+; nothing
+STEP 86 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+ENTRY_END
+STEP 87 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+SECTION ANSWER
+probe9.blocked.adtest. 3600 IN A 10.0.0.9
+ENTRY_END
+
+; the backtracking regex does not match (as in RE2) and does not hang
+STEP 140 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. IN A
+ENTRY_END
+STEP 141 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. IN A
+SECTION ANSWER
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.adtest. 3600 IN A 10.0.1.4
+ENTRY_END
+
+SCENARIO_END

@@ -1,0 +1,57 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	access-control: 127.0.0.0/8 allow_snoop
+
+adblock:
+	name: "list1.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_pcre2_answer.list
+TEMPFILE_CONTENTS adblock_pcre2_answer.list
+! answer checks with a regex rule (needs PCRE2)
+/^188\.42\.84\./
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: an answer address blocked by a regex rule (needs PCRE2)
+
+; an A answer with an address a regex rule blocks: /^188\.42\.84\./
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+re.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+re.adtest. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+re.adtest. IN A
+SECTION ANSWER
+re.adtest. 3600 IN A 188.42.84.7
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+re.adtest. IN A
+SECTION ANSWER
+re.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+SCENARIO_END
