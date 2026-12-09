@@ -595,8 +595,8 @@ deleg_remove_nonsecure_additional(struct reply_info* rep)
 static struct adblock*
 worker_adblock(struct worker* worker)
 {
-	if(!worker->env.auth_zones || !worker->env.auth_zones->adblock ||
-		worker->env.auth_zones->adblock->num == 0)
+	if(!worker->env.auth_zones ||
+		!adblock_active(worker->env.auth_zones->adblock))
 		return NULL;
 	return worker->env.auth_zones->adblock;
 }
@@ -628,7 +628,7 @@ worker_adblock_query(struct worker* worker, struct query_info* qinfo,
 	edns->udp_size = EDNS_ADVERTISED_SIZE;
 	edns->ext_rcode = 0;
 	edns->bits &= EDNS_DO;
-	if(ab->ede)
+	if(adblock_use_ede(ab))
 		EDNS_OPT_LIST_APPEND_EDE(&edns->opt_list_out,
 			worker->scratchpad, LDNS_EDE_BLOCKED, "");
 	if(!rep || !inplace_cb_reply_local_call(&worker->env, qinfo, NULL,
@@ -667,7 +667,7 @@ worker_adblock_reply(struct worker* worker, struct query_info* qinfo,
 	if(!(b = adblock_blocked_reply(ab, qinfo, &m, worker->scratchpad,
 		timenow)))
 		return 0;
-	if(ab->ede)
+	if(adblock_use_ede(ab))
 		EDNS_OPT_LIST_APPEND_EDE(&edns->opt_list_out,
 			worker->scratchpad, LDNS_EDE_BLOCKED, "");
 	*rep = b;

@@ -1952,10 +1952,14 @@ time_query(struct adblock* ab, const char* name, int n)
  * validation (5000 scanned patterns, 64 regex rules) */
 #define COST_N 200
 
-/** a list at the caps of the validation must not make a query slow */
+/** a list at the caps of the validation must not make a query slow;
+ * the times are printed, and only checked with UNITADBLOCK_TIMING set
+ * (they depend on the machine: an emulated or instrumented build is many
+ * times slower) */
 static void
 cost_test(void)
 {
+	int timing = (getenv("UNITADBLOCK_TIMING") != NULL);
 	struct adblock* ab;
 	char* s;
 	char why[512];
@@ -1986,7 +1990,9 @@ cost_test(void)
 	printf("adblock cost: %d star patterns, short name: %.3f ms per "
 		"query, %.1f ms at the cap\n", COST_N, ms,
 		ms * 5000.0 / COST_N);
-	CHK(cap < 50.0, "star patterns at the cap: %.1f ms per query", cap);
+	if(timing)
+		CHK(cap < 50.0, "star patterns at the cap: %.1f ms per query",
+			cap);
 	adblock_delete(ab);
 	if(adb_regex_available()) {
 		/* "?" means no shortcut, so every regex runs */
@@ -2010,7 +2016,9 @@ cost_test(void)
 			"%.2f ms per query, %.1f ms at the cap of 64 (such a "
 			"list is refused)\n", COST_N, (int)strlen(name), ms,
 			cap);
-		CHK(cap < 50.0, "regexes at the cap: %.1f ms per query", cap);
+		if(timing)
+			CHK(cap < 50.0, "regexes at the cap: %.1f ms per query",
+				cap);
 		adblock_delete(ab);
 	}
 	validate_trusted = 0;

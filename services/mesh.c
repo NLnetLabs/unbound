@@ -1553,8 +1553,8 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 	/* adblock lists: check the answer (CNAME targets, addresses); the
 	 * verdict can differ per client, so then no client gets the
 	 * encoding of another */
-	adblock_on = m->s.env->auth_zones && m->s.env->auth_zones->adblock &&
-		m->s.env->auth_zones->adblock->num > 0;
+	adblock_on = m->s.env->auth_zones &&
+		adblock_active(m->s.env->auth_zones->adblock);
 	if(adblock_on && rep && rcode == LDNS_RCODE_NOERROR) {
 		struct adblock* ab = m->s.env->auth_zones->adblock;
 		struct adblock_match am;
@@ -1572,7 +1572,7 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 				0);
 			if(b) {
 				rep = b;
-				if(ab->ede)
+				if(adblock_use_ede(ab))
 					EDNS_OPT_LIST_APPEND_EDE(
 						&r->edns.opt_list_out,
 						m->s.region, LDNS_EDE_BLOCKED,

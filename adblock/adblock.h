@@ -242,8 +242,8 @@ enum adb_trust {
 	/** rules cannot be restricted to clients or types, hosts lines
 	 * answer 0.0.0.0 / :: only, rules on a whole top-level domain or
 	 * public suffix are not taken, and pattern and regex rules that
-	 * are too broad (they match random names, canaries, well-known
-	 * sites, or names under a top-level domain they spell out) are not
+	 * are too broad (they match random names, canaries, or names
+	 * under a top-level domain they spell out) are not
 	 * taken */
 	ADB_TRUST_PARTIAL = 1,
 	/** as partial, and no pattern or regex rules at all */
@@ -278,11 +278,11 @@ int adb_list_finish(struct adb_list* l, struct adblock_stats* stats);
 
 /**
  * Check a finished list before it is used: content, size, the number of
- * rules against the list it replaces, the cost of scanned rules, and
+ * rules, the cost of scanned rules, and
  * that it blocks none of a set of canary names and addresses that no
  * real blocklist blocks (random names, example.com, documentation
  * addresses). Takes the engine's read lock.
- * @param ab: engine (for the list it replaces).
+ * @param ab: engine (not used for the checks).
  * @param l: the new list, finished.
  * @param why: on refusal, set to the reason (in buf).
  * @param buf: for the reason.
@@ -384,6 +384,21 @@ struct reply_info* adblock_blocked_reply(struct adblock* ab,
  * @param client: client address or NULL.
  * @param clientlen: its length.
  */
+/**
+ * Are lists loaded (the engine checks queries)?
+ * @param ab: engine or NULL.
+ * @return 1 if there are lists, 0 if not (or no engine).
+ */
+int adblock_active(struct adblock* ab);
+
+/**
+ * Should a blocked answer carry the Blocked EDE (ede: yes at the last
+ * config apply)?
+ * @param ab: engine or NULL.
+ * @return 1 if so.
+ */
+int adblock_use_ede(struct adblock* ab);
+
 void adblock_log_block(struct adblock* ab, struct adblock_match* m,
 	struct query_info* qinfo, struct sockaddr_storage* client,
 	socklen_t clientlen);

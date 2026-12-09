@@ -76,12 +76,13 @@
  * "||com^" or "*$dnstype=A" blocks a canary.
  *
  * Trust (enum adb_trust, the trust: option of a list with a url): full
- * takes the list as a local one. Partial drops rules restricted to
+ * takes the list as a local one. Partial answers 0.0.0.0 / :: for hosts
+ * addresses other than those and loopback, and drops rules restricted to
  * clients or types, rules on a whole top-level domain or public suffix,
- * hosts addresses other than 0.0.0.0 / :: / loopback, and pattern and
- * regex rules that are too broad: those that match a probe name (a fixed
+ * and pattern and regex rules that are too broad: those that match a probe name (a fixed
  * pseudo-random set of names under many top-level domains and public
- * suffixes, random public addresses, well-known sites, the list's canary
+ * suffixes, common service names, long, deep and reverse names, an
+ * address in every public IPv4 /8 and IPv6 /12, the list's canary
  * names, and random names under every top-level domain or public suffix
  * the rule spells out after a '.'). Domains also drops every pattern and
  * regex rule.
@@ -2164,9 +2165,9 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 	}
 	if(l->untrusted && (l->domains_only || ab_rule_too_broad(l, r))) {
 		/* a pattern or regex of a downloaded list that matches names
-		 * no blocklist targets (random names, canaries, well-known
-		 * sites, names under a top-level domain or public suffix it
-		 * spells out) would block or allow far too much */
+		 * no blocklist targets (random names, canaries, names under
+		 * a top-level domain or public suffix it spells out) would
+		 * block or allow far too much */
 		if(r->flags & R_REGEX)
 			l->st.regex--;
 		else	l->st.patterns--;
@@ -2888,8 +2889,11 @@ ab_eval(struct adb_list** lists, size_t num, struct adb_ctx* c,
 }
 
 /** is a wire name in a local zone of the daemon or of one of its views,
- * or in a forward or stub zone other than the root; these are looked up
- * live, so zones added with unbound-control count too */
+ * or in a forward or stub zone, other than one at the root; these are
+ * looked up live, so zones added with unbound-control count too. A local
+ * zone at the root does not count: local-data names under different
+ * top-level domains, without a local-zone, make an implicit transparent
+ * zone at the root, and that would turn off all blocking */
 static int
 ab_in_local_zone(struct adblock* ab, uint8_t* qname, size_t qname_len)
 {
@@ -2902,8 +2906,9 @@ ab_in_local_zone(struct adblock* ab, uint8_t* qname, size_t qname_len)
 		lock_rw_rdlock(&ab->lz->lock);
 		z = local_zones_lookup(ab->lz, qname, qname_len, labs,
 			LDNS_RR_CLASS_IN, 0, 0);
+		in = z && z->namelabs > 1;
 		lock_rw_unlock(&ab->lz->lock);
-		if(z)
+		if(in)
 			return 1;
 	}
 	if(ab->views) {
@@ -2916,9 +2921,8 @@ ab_in_local_zone(struct adblock* ab, uint8_t* qname, size_t qname_len)
 				lock_rw_rdlock(&v->local_zones->lock);
 				z = local_zones_lookup(v->local_zones, qname,
 					qname_len, labs, LDNS_RR_CLASS_IN, 0, 0);
+				in = z && z->namelabs > 1;
 				lock_rw_unlock(&v->local_zones->lock);
-				if(z)
-					in = 1;
 			}
 			lock_rw_unlock(&v->lock);
 			if(in)
@@ -3872,6 +3876,30 @@ adblock_log_stats(const char* name, const char* src,
 		(unsigned)s->skip_tld, (unsigned)s->hosts_rewritten);
 }
 
+int
+adblock_active(struct adblock* ab)
+{
+	int on;
+	if(!ab)
+		return 0;
+	lock_rw_rdlock(&ab->lock);
+	on = (ab->num > 0);
+	lock_rw_unlock(&ab->lock);
+	return on;
+}
+
+int
+adblock_use_ede(struct adblock* ab)
+{
+	int on;
+	if(!ab)
+		return 0;
+	lock_rw_rdlock(&ab->lock);
+	on = ab->ede;
+	lock_rw_unlock(&ab->lock);
+	return on;
+}
+
 void
 adblock_log_block(struct adblock* ab, struct adblock_match* m,
 	struct query_info* qinfo, struct sockaddr_storage* client,
@@ -3880,7 +3908,13 @@ adblock_log_block(struct adblock* ab, struct adblock_match* m,
 	char qn[LDNS_MAX_DOMAINLEN];
 	char tp[16];
 	char ip[128];
-	if(!ab || !ab->log)
+	int on;
+	if(!ab)
+		return;
+	lock_rw_rdlock(&ab->lock);
+	on = ab->log;
+	lock_rw_unlock(&ab->lock);
+	if(!on)
 		return;
 	dname_str(qinfo->qname, qn);
 	sldns_wire2str_type_buf(qinfo->qtype, tp, sizeof(tp));
@@ -3942,11 +3976,17 @@ adblock_blocked_reply(struct adblock* ab, struct query_info* qinfo,
 	uint8_t datas[ADBLOCK_MAX_HOSTS_IP][24];
 	size_t lens[ADBLOCK_MAX_HOSTS_IP];
 	size_t count = 0, an = 0, ns = 0;
-	int ttlv = ab ? ab->ttl : 10;
-	time_t ttl = timenow + (ttlv > 0 ? ttlv : 0);
+	int ttlv = 10;
+	time_t ttl;
 	struct ub_packed_rrset_key* k = NULL;
 	struct reply_info* rep;
 	int i;
+	if(ab) {
+		lock_rw_rdlock(&ab->lock);
+		ttlv = ab->ttl;
+		lock_rw_unlock(&ab->lock);
+	}
+	ttl = timenow + (ttlv > 0 ? ttlv : 0);
 	if(qinfo->qtype == LDNS_RR_TYPE_A) {
 		for(i = 0; i < m->nv4; i++) {
 			memcpy(datas[count], m->v4[i], 4);

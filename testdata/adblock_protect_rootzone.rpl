@@ -1,0 +1,62 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	; local-data under two top-level domains, without a local-zone:
+	; Unbound makes an implicit transparent local zone at the root
+	; for them, which must not turn off the lists
+	local-data: "host.one.adtest. A 10.9.9.1"
+	local-data: "host.two.adtest2. A 10.9.9.2"
+
+adblock:
+	name: "list1.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_protect_rootzone.list
+TEMPFILE_CONTENTS adblock_protect_rootzone.list
+! a rule for a name the config does not use: it blocks
+||other.adtest^
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test adblock: an implicit local zone at the root does not turn off blocking
+
+; the local-data is answered
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+host.one.adtest. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA AA NOERROR
+SECTION QUESTION
+host.one.adtest. IN A
+SECTION ANSWER
+host.one.adtest. IN A 10.9.9.1
+ENTRY_END
+
+; a listed name is still blocked
+STEP 3 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.other.adtest. IN A
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.other.adtest. IN A
+SECTION ANSWER
+www.other.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+
+SCENARIO_END
