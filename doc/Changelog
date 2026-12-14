@@ -1,3 +1,8 @@
+14 December 2026: Yorgos
+	- Fix #1579: auth-zone url: HTTP status code not checked for HTTP/1.0
+	  responses, error page loaded as zone data. Proxy HTTP software seems
+	  to still use HTTP/1.0 for error and monitoring responses.
+
 9 December 2026: Yorgos
 	- Release of 1.26.3 with the following security fixes.
 	- Fix CVE-2026-129515, Crash on empty CNAME RRset on ANY and RRSIG

@@ -5116,7 +5116,8 @@ http_process_initial_header(struct comm_point* c)
 	char* line = http_header_line(c->buffer);
 	if(!line) return 1;
 	verbose(VERB_ALGO, "http header: %s", line);
-	if(strncasecmp(line, "HTTP/1.1 ", 9) == 0) {
+	if(strncasecmp(line, "HTTP/1.1 ", 9) == 0 ||
+		strncasecmp(line, "HTTP/1.0 ", 9) == 0) {
 		/* check returncode */
 		if(line[9] != '2') {
 			verbose(VERB_ALGO, "http bad status %s", line+9);
