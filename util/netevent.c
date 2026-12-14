@@ -5117,6 +5117,8 @@ http_process_initial_header(struct comm_point* c)
 	if(!line) return 1;
 	verbose(VERB_ALGO, "http header: %s", line);
 	if(strncasecmp(line, "HTTP/1.1 ", 9) == 0 ||
+		/* HTTP/1.0: such version error responses are common from
+		 * proxies */
 		strncasecmp(line, "HTTP/1.0 ", 9) == 0) {
 		/* check returncode */
 		if(line[9] != '2') {
