@@ -412,8 +412,9 @@ ssl_cert_changed(struct daemon* daemon, struct config_file* cfg)
 	   strcmp(daemon->ssl_service_pem, cfg->ssl_service_pem) != 0)
 		return 1;
 	if(!file_get_mtime(key, &mtime, &ns, NULL)) {
-		log_err("Could not stat(%s): %s",
+		log_warn("Could not stat(%s): %s",
 			key, strerror(errno));
+		log_warn("Re-loading the key/certificate during a reload would not work");
 		/* It has probably changed, but file read is likely going to
 		 * fail. */
 		return 0;
@@ -423,8 +424,9 @@ ssl_cert_changed(struct daemon* daemon, struct config_file* cfg)
 		return 1;
 	if(pem) {
 		if(!file_get_mtime(pem, &mtime, &ns, NULL)) {
-			log_err("Could not stat(%s): %s",
+			log_warn("Could not stat(%s): %s",
 				pem, strerror(errno));
+			log_warn("Re-loading the certificate during a reload would not work");
 			/* It has probably changed, but file read is likely going to
 			 * fail. */
 			return 0;

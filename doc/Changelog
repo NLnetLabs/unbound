@@ -1,3 +1,7 @@
+16 December 2026: Yorgos
+	- Fix #1581: tls-service-key not acessible outside of chroot, by
+	  updating the error message.
+
 14 December 2026: Yorgos
 	- Fix #1579: auth-zone url: HTTP status code not checked for HTTP/1.0
 	  responses, error page loaded as zone data. Proxy HTTP software seems
