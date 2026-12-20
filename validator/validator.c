@@ -51,6 +51,7 @@
 #include "validator/val_neg.h"
 #include "validator/val_sigcrypt.h"
 #include "validator/autotrust.h"
+#include "validator/val_pqalgo.h"
 #include "services/cache/dns.h"
 #include "services/cache/rrset.h"
 #include "util/data/dname.h"
@@ -63,6 +64,14 @@
 #include "sldns/rrdef.h"
 #include "sldns/wire2str.h"
 #include "sldns/str2wire.h"
+
+#ifdef PQC_ALGO_MTL_ENABLED
+#include <mtllib/mtl.h>
+#include <mtllib/mtllib_buffer.h>
+#include <mtllib/mtllib.h>
+#endif
+
+#define MTL_MODE_EDNS_METHOD 1
 
 /** Max number of RRSIGs to validate at once, suspend query for later. */
 #define MAX_VALIDATE_AT_ONCE 8
@@ -265,7 +274,6 @@ val_init(struct module_env* env, int id)
 			"validation or remove the validator from "
 			"module-config.");
 	}
-
 	return 1;
 }
 
@@ -711,14 +719,15 @@ prime_trust_anchor(struct module_qstate* qstate, struct val_qstate* vq,
  * 	the signer of the answer. The key entry isgood().
  * @param suspend: returned true if the task takes too long and needs to
  * 	suspend to continue the effort later.
+ * @param id: module id.
  * @return false if any of the rrsets in the an or ns sections of the message 
  * 	fail to verify. The message is then set to bogus.
  */
 static int
-validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
+validate_msg_signatures_impl(struct module_qstate* qstate, struct val_qstate* vq,
 	struct module_env* env, struct val_env* ve,
 	struct reply_info* chase_reply, struct key_entry_key* key_entry,
-	int* suspend)
+	int* suspend, int id)
 {
 	uint8_t* sname;
 	size_t i, slen;
@@ -734,6 +743,12 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 		vq->msg_signatures_state = 0;
 		have_state = 1;
 	}
+
+	/* Authenticate full MTL ladders in the message before RRset validation
+	 * so condensed signatures are order-independent and independent of
+	 * global ladder cache eviction. */
+	pqalgo_mtl_preverify_message(env, chase_reply, key_entry,
+		qstate->region, vq);
 
 	/* validate the ANSWER section */
 	for(i=0; i<chase_reply->an_numrrsets; i++) {
@@ -796,7 +811,8 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 			&verified, reasonbuf, sizeof(reasonbuf));
 		/* If the (answer) rrset failed to validate, then this 
 		 * message is BAD. */
-		if(sec != sec_status_secure) {
+        if (sec != sec_status_secure)
+        {
 			log_nametypeclass(VERB_QUERY, "validator: response "
 				"has failed ANSWER rrset:", s->rk.dname,
 				ntohs(s->rk.type), ntohs(s->rk.rrset_class));
@@ -841,7 +857,8 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 			&verified, reasonbuf, sizeof(reasonbuf));
 		/* If anything in the authority section fails to be secure, 
 		 * we have a bad message. */
-		if(sec != sec_status_secure) {
+        if (sec != sec_status_secure)
+        {
 			log_nametypeclass(VERB_QUERY, "validator: response "
 				"has failed AUTHORITY rrset:", s->rk.dname,
 				ntohs(s->rk.type), ntohs(s->rk.rrset_class));
@@ -901,6 +918,24 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 	}
 
 	return 1;
+}
+
+static int
+validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
+	struct module_env* env, struct val_env* ve,
+	struct reply_info* chase_reply, struct key_entry_key* key_entry,
+	int* suspend, int id)
+{
+	struct mtl_ladder_list local_ladders;
+	int result;
+	local_ladders.head = NULL;
+	env->mtl_ladders = &local_ladders;
+	env->mtl_ladder_region = qstate->region;
+	result = validate_msg_signatures_impl(qstate, vq, env, ve,
+		chase_reply, key_entry, suspend, id);
+	env->mtl_ladders = NULL;
+	env->mtl_ladder_region = NULL;
+	return result;
 }
 
 void
@@ -2367,7 +2402,7 @@ processValidate(struct module_qstate* qstate, struct val_qstate* vq,
 	/* check signatures in the message; 
 	 * answer and authority must be valid, additional is only checked. */
 	if(!validate_msg_signatures(qstate, vq, qstate->env, ve,
-		vq->chase_reply, vq->key_entry, &suspend)) {
+		vq->chase_reply, vq->key_entry, &suspend, id)) {
 		if(suspend) {
 			if(!validate_suspend_setup_timer(qstate, vq,
 				id, VAL_VALIDATE_STATE))
@@ -2761,7 +2796,7 @@ processFinished(struct module_qstate* qstate, struct val_qstate* vq,
 				log_err("out of memory caching validator results");
 			}
 		}
-	} else {
+	} else {	
 		/* for a referral, store the verified RRsets */
 		/* and this does not get prefetched, so no leeway */
 		if(!dns_cache_store(qstate->env, &vq->orig_msg->qinfo,
@@ -2984,6 +3019,7 @@ primeResponseToKE(struct ub_packed_rrset_key* dnskey_rrset,
 		log_nametypeclass(VERB_OPS, "failed to prime trust anchor -- "
 			"DNSKEY rrset is not secure", 
 			ta->name, LDNS_RR_TYPE_DNSKEY, ta->dclass);
+
 		/* NOTE: in this case, we should probably reject the trust 
 		 * anchor for longer, perhaps forever. */
 		if(qstate->env->cfg->harden_dnssec_stripped) {
@@ -3555,19 +3591,24 @@ process_dnskey_response(struct module_qstate* qstate, struct val_qstate* vq,
 	if(!key_entry_isgood(vq->key_entry)) {
 		if(key_entry_isbad(vq->key_entry)) {
 			if(val_can_restart(qstate, vq, ve)) {
-				val_blacklist(&vq->chain_blacklist, 
+				//else key failed validation because it doesn't match RRSIG
+				//then (allow to) blacklist region
+				val_blacklist(&vq->chain_blacklist,
 					qstate->region, origin, 1);
+
 				qstate->errinf = NULL;
 				vq->restart_count++;
 				vq->key_entry = old;
 				return;
 			}
+			//out of restarts, print error message for key
 			verbose(VERB_DETAIL, "Did not match a DS to a DNSKEY, "
 				"thus bogus.");
 			errinf_ede(qstate, reason, reason_bogus);
 			errinf_origin(qstate, origin);
 			errinf_dname(qstate, "for key", qinfo->qname);
 		}
+		//move on to next state, (non-)validate
 		vq->chain_blacklist = NULL;
 		vq->state = VAL_VALIDATE_STATE;
 		return;
@@ -3642,8 +3683,9 @@ process_prime_response(struct module_qstate* qstate, struct val_qstate* vq,
 	if(vq->key_entry) {
 		if(key_entry_isbad(vq->key_entry) 
 			&& val_can_restart(qstate, vq, ve)) {
-			val_blacklist(&vq->chain_blacklist, qstate->region, 
-				origin, 1);
+				val_blacklist(&vq->chain_blacklist, qstate->region,
+					origin, 1);
+
 			qstate->errinf = NULL;
 			vq->restart_count++;
 			vq->key_entry = NULL;
@@ -3780,4 +3822,3 @@ val_state_to_string(enum val_state state)
 	}
 	return "UNKNOWN VALIDATOR STATE";
 }
-

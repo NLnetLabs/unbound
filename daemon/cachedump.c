@@ -45,6 +45,7 @@
 #include "daemon/remote.h"
 #include "daemon/worker.h"
 #include "services/cache/rrset.h"
+#include "services/cache/ladder.h"
 #include "services/cache/dns.h"
 #include "services/cache/infra.h"
 #include "services/outside_network.h"
@@ -270,6 +271,46 @@ dump_rrset_entry(struct lruhash_entry* e, struct config_strlist_head* txt,
 	lock_rw_unlock(&e->lock);
 }
 
+#ifdef PQC_ALGO_MTL_ENABLED
+/** Dump the ladder cache entry */
+static void
+dump_ladder_entry(struct lruhash_entry* e, struct config_strlist_head* txt,
+	void* arg)
+{
+	char sid_text[129];
+	SERIESID sid;
+	MTL_INDEX index;
+	char signer_name[511];
+	lock_rw_rdlock(&e->lock);
+
+	MTLLIB_BUFFER *cache_ladder = (MTLLIB_BUFFER *)e->data;
+	struct ladder_cache_key *cache_key = (struct ladder_cache_key *)e->key;
+	ladder_buffer_get_sid(cache_ladder, 16, &sid);
+	ladder_buffer_get_right_index(cache_ladder, 16, &index);
+	sid_text[0] = '\0';
+	if(sid.length > sizeof(sid_text) / 2 - 1)
+		sid.length = (uint16_t)(sizeof(sid_text) / 2 - 1);
+	for(int i=0; i<sid.length; i++) {
+		sprintf(&sid_text[(i*2)], "%02x", sid.id[i] & 0xff);
+	}
+	signer_name[0] = '\0';
+	{
+		size_t slen = cache_key->signer_name.length;
+		if(slen > sizeof(signer_name) / 2 - 1)
+			slen = sizeof(signer_name) / 2 - 1;
+		for(size_t i=0; i<slen; i++) {
+			sprintf(&signer_name[(i*2)], "%02x",
+				cache_key->signer_name.labels[i] & 0xff);
+		}
+	}
+	spool_txt_printf(txt, " Ladder - Size %-8ld    SID: %s Right Index: %-8ld   Signer Name: %s\n", mtllib_buffer_in_use(cache_ladder), sid_text, index, signer_name);
+
+
+	lock_rw_unlock(&e->lock);
+}
+
+#endif /* PQC_ALGO_MTL_ENABLED */
+
 /** dump rrset cache */
 static int
 dump_rrset_cache(RES* ssl, struct worker* worker)
@@ -283,6 +324,23 @@ dump_rrset_cache(RES* ssl, struct worker* worker)
 		return 0;
 	return ssl_printf(ssl, "END_RRSET_CACHE\n");
 }
+
+#ifdef PQC_ALGO_MTL_ENABLED
+/** dump ladder cache */
+static int
+dump_ladder_cache(RES* ssl, struct worker* worker)
+{
+	struct ladder_cache* l = worker->env.ladder_cache;
+	struct dump_info dump_info;
+	dump_info.worker = worker;
+	dump_info.ssl = ssl;
+	if(!ssl_printf(ssl, "\nSTART_LADDER_CACHE\n")) return 0;
+	if(!dump_slabhash(&l->table, &dump_ladder_entry, ssl, &dump_info))
+		return 0;
+	return ssl_printf(ssl, "END_LADDER_CACHE\n\n");
+}
+
+#endif /* PQC_ALGO_MTL_ENABLED */
 
 /** dump message to rrset reference */
 static void
@@ -423,6 +481,10 @@ dump_cache(RES* ssl, struct worker* worker)
 		return 0;
 	if(!dump_msg_cache(ssl, worker))
 		return 0;
+#ifdef PQC_ALGO_MTL_ENABLED
+	if(!dump_ladder_cache(ssl, worker))
+		return 0;
+#endif /* PQC_ALGO_MTL_ENABLED */
 	return ssl_printf(ssl, "EOF\n");
 }
 

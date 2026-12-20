@@ -49,11 +49,32 @@
 #include "util/net_help.h"
 #include "sldns/sbuffer.h"
 #include "services/localzone.h"
+#include "validator/val_pqalgo.h"
+#include "validator/val_pqc_algo.h"
 
 #ifdef HAVE_TIME_H
 #include <time.h>
 #endif
 #include <sys/time.h>
+
+/** EDNS Option data per name */
+typedef struct sigtag_list {
+	/** Identfiter Bytes (Max Size is OpenSSL EVP_MAX_MD_SIZE - 64 bytes) */	
+	uint8_t sid[64];
+	/** Identifier Length */	
+	uint16_t sid_length;
+	/** max index */
+	uint64_t max_ladder_index;
+	/* signer name */
+	struct domain_name signer;
+} sigtag_list;
+
+#define MAX_SIG_TAGS 8
+#define SIGTAG_HASH_LEN 16
+
+typedef struct sigtags {
+	sigtag_list records[MAX_SIG_TAGS* 2];
+} sigtags;
 
 /** return code that means the function ran out of memory. negative so it does
  * not conflict with DNS rcodes. */
@@ -456,20 +477,109 @@ rrset_belongs_in_reply(sldns_pkt_section s, uint16_t rrtype, uint16_t qtype,
 	return 1;
 }
 
+#ifdef PQC_ALGO_MTL_ENABLED
+/**
+ * Check if a Sigtag handle matches the full signature
+ * @param signed_ladder the signed ladder potion of the rrsig record
+ * @param signed_ladder_len the length of the signed ladder potion of the rrsig record
+ * @param edns the edns option record that contains the sigtags
+ * @param leaf_index the leaf index of the condensed signature
+ * @return 1 if handle matches the ladder, 0 otherwise
+ */
+static uint8_t
+mtl_add_signed_ladder(struct ladder_cache *cache, SERIESID* sid, uint64_t leaf_index, struct domain_name *signer_name, uint16_t hash_size, sigtags** tags_ptr, MTLLIB_BUFFER** ladder) {
+    uint8_t match_found = 1;
+	sigtags *tags = *tags_ptr;
+
+    if((sid == NULL) || (signer_name == NULL) || (tags == NULL) || (hash_size == 0) || (cache == NULL) ) {
+        // Invalid configuration so no match
+        return match_found;
+    }
+
+	// Check if this SID signer and rung are within the range
+	for(int i=0; i<MAX_SIG_TAGS*2; i++) {
+		if((tags->records[i].sid_length != 0) && 
+			(sid->length == tags->records[i].sid_length) && 
+			(memcmp(sid->id, tags->records[i].sid, hash_size*2) == 0) &&
+			(tags->records[i].signer.length == 0 || ( // empty-signer sigtags (i.e. recieved from query, not constructed) match any signer in cache. This may lead to mismatched condensed signatures, which the client should handle (see section "Security Considerations" in draft-hdong-dnsop-ml-dsa-mtl-dnssec-sigtag-ext-02)
+				(signer_name->length == tags->records[i].signer.length) && 
+				(memcmp(signer_name->labels, tags->records[i].signer.labels, signer_name->length) == 0))) && 
+			(tags->records[i].max_ladder_index >= leaf_index)) { // assuming all condensed sigs are updated relative to the latest ladder
+				// When is the handle ok and the client doesn't need a new signature?
+				//   1. When the SID matches, singer matches, and the max index matches
+				//     or
+				//   2. When the SID matches, signer matches, and
+				//      the max index of the handle is less than the current ladder and 
+				//      the leaf index is less than or equal to the max index of the handle
+				//      (e.g. this condensed signature falls within the cached ladder even though it reaches beyond it to a new ladder)			
+				match_found = 0;
+		}
+	}
+
+    // If there was no match need to return 1, but also need to 
+    // save this ladder in the edns list so that future requests are condensed (deuplicated)
+    if (match_found == 1) {
+		*ladder = ladder_cache_find_ladder(cache, sid, hash_size,
+			signer_name, NULL);
+		if(*ladder != NULL &&
+		   !ladder_buffer_covers_index(*ladder, hash_size, leaf_index)) {
+			mtllib_buffer_free(*ladder);
+			*ladder = NULL;
+		}
+		/* Do not synthesize client SigTags for a response: without a matching
+		 * client SigTag each RRSIG carries its ladder so the response remains
+		 * independently verifiable. */
+    }
+    return match_found;
+}
+
+/**
+ * See if an RRSIG has an MTL signature that is at least as long as its
+ * sibling hash count says. The count comes from the network, so anything else
+ * must not be taken apart by length.
+ * @param rr: RRSIG rdata, with the rdlength in front.
+ * @param len: length of rr.
+ * @return true if it can be split in a condensed signature and a ladder.
+ */
+static int
+mtl_rrsig_is_complete(uint8_t* rr, size_t len)
+{
+	size_t dname_len, condensed_len;
+	if(len <= 20 || !pqalgo_is_mtl_mode_algorithm(rr[4])) {
+		return 0;
+	}
+	dname_len = dname_valid(rr+20, len-20);
+	if(dname_len == 0) {
+		return 0;
+	}
+	condensed_len = val_algo_mtl_sig_buffer_condensed_sig_len(
+		rr+20+dname_len, len-20-dname_len, val_algo_get_hash_size(rr[4]));
+	return condensed_len != 0 && condensed_len <= len-20-dname_len;
+}
+
+#endif /* PQC_ALGO_MTL_ENABLED */
+
 /** store rrset in buffer in wireformat, return RETVAL_* */
 static int
 packed_rrset_encode(struct ub_packed_rrset_key* key, sldns_buffer* pkt, 
 	uint16_t* num_rrs, time_t timenow, struct regional* region,
 	int do_data, int do_sig, struct compress_tree_node** tree,
 	sldns_pkt_section s, uint16_t qtype, int dnssec, size_t rr_offset,
-	size_t* compress_count)
+	size_t* compress_count, sigtags* tags, struct ladder_cache* lcache)
 {
 	size_t i, j, owner_pos;
+#ifdef PQC_ALGO_MTL_ENABLED
+	MTLLIB_BUFFER* ladder = NULL;
+#endif
 	int r, owner_labs;
 	uint16_t owner_ptr = 0;
 	time_t adjust = 0;
 	struct packed_rrset_data* data = (struct packed_rrset_data*)
 		key->entry.data;
+#ifndef PQC_ALGO_MTL_ENABLED
+	(void)tags;
+	(void)lcache;
+#endif
 	
 	/* does this RR type belong in the answer? */
 	if(!rrset_belongs_in_reply(s, ntohs(key->rk.type), qtype, dnssec))
@@ -553,10 +663,122 @@ packed_rrset_encode(struct ub_packed_rrset_key* key, sldns_buffer* pkt,
 				sldns_buffer_write_u32(pkt,
 					data->rr_ttl[i] - adjust);
 			}
-			/* rrsig rdata cannot be compressed, perform 100+ byte
-			 * memcopy. */
+			/* rrsig rdata cannot be compressed, perform 100+ byte memcopy. */
+
+#ifdef PQC_ALGO_MTL_ENABLED
+			// Length in bytes (minus the 2 bytes for length)
+			// Type Covers
+			uint8_t dnssec_algorithm = data->rr_data[i][4];
+			if(mtl_rrsig_is_complete(data->rr_data[i], data->rr_len[i])) {
+				uint16_t hash_size = val_algo_get_hash_size(dnssec_algorithm);
+				uint8_t* dname = &data->rr_data[i][20];
+				size_t max_name_len = data->rr_len[i] - 20;
+				size_t dname_length = dname_valid(dname, max_name_len);
+				uint8_t* mtl_sig_offset = NULL;
+				size_t mtl_sig_length, condensed_sig_length;
+				size_t leaf_offset;
+				MTL_INDEX leaf_index;
+				SERIESID sid;
+				struct domain_name* signer_name = NULL;
+				sldns_buffer buf;
+				int need_ladder = 1;
+				int can_rewrite = 0;
+				MTLLIB_BUFFER* ladder = NULL;
+
+				if(dname_length == 0 ||
+				   hash_size == 0 ||
+				   20 + dname_length >= data->rr_len[i]) {
+					/* leave the original full RRSIG intact */
+					if(sldns_buffer_remaining(pkt) < data->rr_len[i])
+						return RETVAL_TRUNC;
+					sldns_buffer_write(pkt, data->rr_data[i], data->rr_len[i]);
+					continue;
+				}
+				mtl_sig_offset = &data->rr_data[i][20 + dname_length];
+				mtl_sig_length = data->rr_len[i] - 20 - dname_length;
+				condensed_sig_length = val_algo_mtl_sig_buffer_condensed_sig_len(
+					mtl_sig_offset, mtl_sig_length, hash_size);
+				if(condensed_sig_length == 0 ||
+				   condensed_sig_length > mtl_sig_length) {
+					if(sldns_buffer_remaining(pkt) < data->rr_len[i])
+						return RETVAL_TRUNC;
+					sldns_buffer_write(pkt, data->rr_data[i], data->rr_len[i]);
+					continue;
+				}
+				sldns_buffer_init_frm_data(&buf, &data->rr_data[i][2],
+					data->rr_len[i] - 2);
+				signer_name = pqalgo_get_rrsig_signers_name(&buf);
+				if(signer_name == NULL) {
+					if(sldns_buffer_remaining(pkt) < data->rr_len[i])
+						return RETVAL_TRUNC;
+					sldns_buffer_write(pkt, data->rr_data[i], data->rr_len[i]);
+					continue;
+				}
+				leaf_offset = 2 + 3 * (size_t)hash_size;
+				if(leaf_offset + 8 > condensed_sig_length) {
+					free(signer_name);
+					if(sldns_buffer_remaining(pkt) < data->rr_len[i])
+						return RETVAL_TRUNC;
+					sldns_buffer_write(pkt, data->rr_data[i], data->rr_len[i]);
+					continue;
+				}
+				leaf_index = sldns_read_uint64(&mtl_sig_offset[leaf_offset]);
+				sid.length = hash_size * 2;
+				memcpy(sid.id, &mtl_sig_offset[2], sid.length);
+				need_ladder = mtl_add_signed_ladder(lcache, &sid,
+					leaf_index, signer_name, hash_size, &tags, &ladder);
+				if(need_ladder && ladder == NULL) {
+					/* No authenticated ladder available for a client
+					 * without a matching SigTag: preserve the full RRSIG. */
+					can_rewrite = 0;
+				} else {
+					can_rewrite = 1;
+				}
+				if(!can_rewrite) {
+					free(signer_name);
+					if(sldns_buffer_remaining(pkt) < data->rr_len[i])
+						return RETVAL_TRUNC;
+					sldns_buffer_write(pkt, data->rr_data[i], data->rr_len[i]);
+					continue;
+				}
+				{
+					size_t rrset_len = 20 + dname_length +
+						condensed_sig_length +
+						(need_ladder && ladder != NULL ?
+						 mtllib_buffer_in_use(ladder) : 0);
+					if(sldns_buffer_remaining(pkt) < rrset_len) {
+						if(ladder != NULL)
+							mtllib_buffer_free(ladder);
+						free(signer_name);
+						return RETVAL_TRUNC;
+					}
+					size_t rrset_len_offset = sldns_buffer_position(pkt);
+					sldns_buffer_write(pkt, data->rr_data[i],
+						20 + dname_length);
+					sldns_buffer_write(pkt, mtl_sig_offset,
+						condensed_sig_length);
+					if(need_ladder && ladder != NULL) {
+						sldns_buffer_write(pkt,
+							mtllib_buffer_data_ptr(ladder),
+							mtllib_buffer_in_use(ladder));
+						mtllib_buffer_free(ladder);
+						ladder = NULL;
+					}
+					sldns_buffer_write_u16_at(pkt,
+						rrset_len_offset, rrset_len - 2);
+				}
+				free(signer_name);
+			} else {
+				if(sldns_buffer_remaining(pkt) < data->rr_len[i])
+					return RETVAL_TRUNC;
+				sldns_buffer_write(pkt, data->rr_data[i],data->rr_len[i]);
+			}
+#else
+			if(sldns_buffer_remaining(pkt) < data->rr_len[i])
+				return RETVAL_TRUNC;
 			sldns_buffer_write(pkt, data->rr_data[i],
 				data->rr_len[i]);
+#endif /* PQC_ALGO_MTL_ENABLED */
 		}
 	}
 	/* change rrnum only after we are sure it fits */
@@ -574,7 +796,7 @@ insert_section(struct reply_info* rep, size_t num_rrsets, uint16_t* num_rrs,
 	sldns_buffer* pkt, size_t rrsets_before, time_t timenow, 
 	struct regional* region, struct compress_tree_node** tree,
 	sldns_pkt_section s, uint16_t qtype, int dnssec, size_t rr_offset,
-	size_t* compress_count)
+	size_t* compress_count, sigtags* tags, struct ladder_cache* lcache)
 {
 	int r;
 	size_t i, setstart;
@@ -590,7 +812,7 @@ insert_section(struct reply_info* rep, size_t num_rrsets, uint16_t* num_rrs,
 			setstart = sldns_buffer_position(pkt);
 			if((r=packed_rrset_encode(rep->rrsets[rrsets_before+i], 
 				pkt, num_rrs, timenow, region, 1, 1, tree,
-				s, qtype, dnssec, rr_offset, compress_count))
+				s, qtype, dnssec, rr_offset, compress_count, tags, lcache))
 				!= RETVAL_OK) {
 				/* Bad, but if due to size must set TC bit */
 				/* trim off the rrset neatly. */
@@ -603,7 +825,7 @@ insert_section(struct reply_info* rep, size_t num_rrsets, uint16_t* num_rrs,
 			setstart = sldns_buffer_position(pkt);
 			if((r=packed_rrset_encode(rep->rrsets[rrsets_before+i], 
 				pkt, num_rrs, timenow, region, 1, 0, tree,
-				s, qtype, dnssec, rr_offset, compress_count))
+				s, qtype, dnssec, rr_offset, compress_count, tags, lcache))
 				!= RETVAL_OK) {
 				sldns_buffer_set_position(pkt, setstart);
 				return r;
@@ -614,7 +836,7 @@ insert_section(struct reply_info* rep, size_t num_rrsets, uint16_t* num_rrs,
 			setstart = sldns_buffer_position(pkt);
 			if((r=packed_rrset_encode(rep->rrsets[rrsets_before+i], 
 				pkt, num_rrs, timenow, region, 0, 1, tree,
-				s, qtype, dnssec, rr_offset, compress_count))
+				s, qtype, dnssec, rr_offset, compress_count, tags, lcache))
 				!= RETVAL_OK) {
 				sldns_buffer_set_position(pkt, setstart);
 				return r;
@@ -698,22 +920,91 @@ negative_answer(struct reply_info* rep) {
 	return 1;
 }
 
+/* Initialize a sigtag structure to be empty */
+static void initialize_sigtags_empty(sigtags* tags) {
+size_t i = 0;
+	for (i = 0; i < 2*MAX_SIG_TAGS; i++) {
+		tags->records[i].sid_length = 0;
+	}
+}
+
+#ifdef PQC_ALGO_MTL_ENABLED
+/* Copy sigtag field from edns_data into sigtags data structure
+ * return 0 on success, 1 on FORMERR
+ */
+static int initialize_sigtags_from_edns(struct edns_data* edns, sigtags* tags, size_t hash_size) {
+	size_t sigtag_size = (2 * hash_size) + MTL_INDEX_LEN;
+
+	initialize_sigtags_empty(tags);
+
+	// Find the SigTag option
+	struct edns_option* opt = NULL;
+	if (edns == NULL) { // No edns -> no sigtags to add
+		return 0;
+	}
+	for (opt = edns->opt_list_in; opt != NULL; opt = opt->next) {
+		if (opt->opt_code == LDNS_EDNS_MTL_SIGTAG) {
+			break;
+		}
+	}
+	if (opt == NULL) { // No sigtag field in edns
+		return 0;
+	}
+	// Check sigtag field is well-formed
+	if ((opt->opt_len % sigtag_size != 0) || (opt->opt_len > MAX_SIG_TAGS * sigtag_size)) {
+		return 1;
+	}
+
+	// Add SigTag tags (if any) to the tags list
+	size_t i;
+	for (i = 0; (i * sigtag_size) < opt->opt_len; i++) {
+		tags->records[i].sid_length = 2 * hash_size;
+		memcpy(tags->records[i].sid, opt->opt_data + (i * sigtag_size), 2 * hash_size);
+		bytes_to_mtl_index(opt->opt_data + (i * sigtag_size) + (2 * hash_size), &(tags->records[i].max_ladder_index));
+		tags->records[i].signer.length = 0; // empty signer field -> match any signer in the cache
+	}
+
+	return 0;
+}
+
+#endif /* PQC_ALGO_MTL_ENABLED */
+
 int
 reply_info_encode(struct query_info* qinfo, struct reply_info* rep,
 	uint16_t id, uint16_t flags, sldns_buffer* buffer, time_t timenow,
-	struct regional* region, uint16_t udpsize, int dnssec, int minimise)
+	struct regional* region, uint16_t udpsize, struct edns_data* edns, 
+	int dnssec, int minimise, int use_sigtags, struct ladder_cache* lcache)
 {
 	uint16_t ancount=0, nscount=0, arcount=0;
 	struct compress_tree_node* tree = 0;
 	int r;
 	size_t rr_offset;
 	size_t compress_count=0;
+	sigtags tags;
 
 	sldns_buffer_clear(buffer);
 	if(udpsize < sldns_buffer_limit(buffer))
 		sldns_buffer_set_limit(buffer, udpsize);
 	if(sldns_buffer_remaining(buffer) < LDNS_HEADER_SIZE)
 		return 0;
+
+#ifdef PQC_ALGO_MTL_ENABLED
+	if (!use_sigtags) { // Just deduplicate
+		initialize_sigtags_empty(&tags);
+	}
+	else if (initialize_sigtags_from_edns(edns, &tags, SIGTAG_HASH_LEN) != 0) { // for malformed sigtags, send an empty FORMERR message
+		FLAGS_SET_RCODE(flags, LDNS_RCODE_FORMERR);
+		sldns_buffer_write(buffer, &id, sizeof(uint16_t));
+		sldns_buffer_write_u16(buffer, flags);
+		sldns_buffer_write(buffer, "\000\000\000\000\000\000\000\000", 8);
+		sldns_buffer_flip(buffer);
+		return 1;
+	}
+#else
+	(void)use_sigtags;
+	(void)edns;
+	initialize_sigtags_empty(&tags);
+#endif /* PQC_ALGO_MTL_ENABLED */
 
 	sldns_buffer_write(buffer, &id, sizeof(uint16_t));
 	sldns_buffer_write_u16(buffer, flags);
@@ -754,7 +1045,7 @@ reply_info_encode(struct query_info* qinfo, struct reply_info* rep,
 		arep.rrsets = &qinfo->local_alias->rrset;
 		if((r=insert_section(&arep, 1, &ancount, buffer, 0,
 			timezero, region, &tree, LDNS_SECTION_ANSWER,
-			qinfo->qtype, dnssec, rr_offset, &compress_count)) != RETVAL_OK) {
+			qinfo->qtype, dnssec, rr_offset, &compress_count, &tags, lcache)) != RETVAL_OK) {
 			if(r == RETVAL_TRUNC) {
 				/* create truncated message */
 				sldns_buffer_write_u16_at(buffer, 6, ancount);
@@ -769,7 +1060,7 @@ reply_info_encode(struct query_info* qinfo, struct reply_info* rep,
 	/* insert answer section */
 	if((r=insert_section(rep, rep->an_numrrsets, &ancount, buffer,
 		0, timenow, region, &tree, LDNS_SECTION_ANSWER, qinfo->qtype,
-		dnssec, rr_offset, &compress_count)) != RETVAL_OK) {
+		dnssec, rr_offset, &compress_count, &tags, lcache)) != RETVAL_OK) {
 		if(r == RETVAL_TRUNC) {
 			/* create truncated message */
 			sldns_buffer_write_u16_at(buffer, 6, ancount);
@@ -787,7 +1078,7 @@ reply_info_encode(struct query_info* qinfo, struct reply_info* rep,
 		if((r=insert_section(rep, rep->ns_numrrsets, &nscount, buffer,
 			rep->an_numrrsets, timenow, region, &tree,
 			LDNS_SECTION_AUTHORITY, qinfo->qtype,
-			dnssec, rr_offset, &compress_count)) != RETVAL_OK) {
+			dnssec, rr_offset, &compress_count, &tags, lcache)) != RETVAL_OK) {
 			if(r == RETVAL_TRUNC) {
 				/* create truncated message */
 				sldns_buffer_write_u16_at(buffer, 8, nscount);
@@ -804,7 +1095,7 @@ reply_info_encode(struct query_info* qinfo, struct reply_info* rep,
 			if((r=insert_section(rep, rep->ar_numrrsets, &arcount, buffer,
 				rep->an_numrrsets + rep->ns_numrrsets, timenow, region,
 				&tree, LDNS_SECTION_ADDITIONAL, qinfo->qtype,
-				dnssec, rr_offset, &compress_count)) != RETVAL_OK) {
+				dnssec, rr_offset, &compress_count, &tags, lcache)) != RETVAL_OK) {
 				if(r == RETVAL_TRUNC) {
 					/* no need to set TC bit, this is the additional */
 					sldns_buffer_write_u16_at(buffer, 10, arcount);
@@ -1023,7 +1314,7 @@ int
 reply_info_answer_encode(struct query_info* qinf, struct reply_info* rep,
 	uint16_t id, uint16_t qflags, sldns_buffer* pkt, time_t timenow,
 	int cached, struct regional* region, uint16_t udpsize,
-	struct edns_data* edns, int dnssec, int secure)
+	struct edns_data* edns, int dnssec, int secure, int use_sigtags, struct ladder_cache* lcache)
 {
 	uint16_t flags;
 	unsigned int attach_edns = 0;
@@ -1050,6 +1341,15 @@ reply_info_answer_encode(struct query_info* qinf, struct reply_info* rep,
 	log_assert((flags & BIT_QR)); /* QR bit must be on in our replies */
 	if(udpsize < LDNS_HEADER_SIZE)
 		return 0;
+
+#ifdef PQC_ALGO_MTL_ENABLED
+	/* Signal SigTag support even if there are no matching tags in the query  */
+	if (use_sigtags && edns != NULL && edns_opt_list_find(edns->opt_list_in, LDNS_EDNS_MTL_SIGTAG)) {
+		edns_opt_list_append(&edns->opt_list_out, LDNS_EDNS_MTL_SIGTAG, 0, NULL, region);
+	}
+#endif /* PQC_ALGO_MTL_ENABLED */
+
+
 	/* currently edns does not change during calculations;
 	 * calculate sizes once here */
 	edns_field_size = calc_edns_field_size(edns);
@@ -1068,7 +1368,7 @@ reply_info_answer_encode(struct query_info* qinf, struct reply_info* rep,
 	}
 
 	if(!reply_info_encode(qinf, rep, id, flags, pkt, timenow, region,
-		udpsize - attach_edns, dnssec, MINIMAL_RESPONSES)) {
+		udpsize - attach_edns, edns, dnssec, MINIMAL_RESPONSES, use_sigtags, lcache)) {
 		log_err("reply encode: out of memory");
 		return 0;
 	}

@@ -180,6 +180,8 @@ config_create(void)
 	cfg->jostle_time = 200;
 	cfg->rrset_cache_size = 4 * 1024 * 1024;
 	cfg->rrset_cache_slabs = 0;
+	cfg->ladder_cache_size = 4 * 1024 * 1024;
+	cfg->ladder_cache_slabs = 4;
 	cfg->host_ttl = 900;
 	cfg->bogus_ttl = 60;
 	cfg->min_ttl = 0;
@@ -287,6 +289,7 @@ config_create(void)
 	cfg->aggressive_nsec = 1;
 	cfg->ignore_cd = 0;
 	cfg->disable_edns_do = 0;
+	cfg->enable_edns_sigtag_mtl = 0;
 	cfg->serve_expired = 0;
 	cfg->serve_expired_ttl = 86400;
 	cfg->serve_expired_ttl_reset = 0;
@@ -457,6 +460,8 @@ struct config_file* config_create_forlib(void)
 	cfg->msg_cache_slabs = 1;
 	cfg->rrset_cache_size = 1024*1024;
 	cfg->rrset_cache_slabs = 1;
+	cfg->ladder_cache_size = 4 * 1024 * 1024;
+	cfg->ladder_cache_slabs = 4;	
 	cfg->infra_cache_slabs = 1;
 	cfg->use_syslog = 0;
 	cfg->key_cache_size = 1024*1024;
@@ -683,6 +688,8 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	else S_NUMBER_OR_ZERO("ip-dscp:", ip_dscp)
 	else S_MEMSIZE("rrset-cache-size:", rrset_cache_size)
 	else S_POW2("rrset-cache-slabs:", rrset_cache_slabs)
+	else S_MEMSIZE("ladder-cache-size:", ladder_cache_size)
+	else S_POW2("ladder-cache-slabs:", ladder_cache_slabs)	
 	else S_YNO("prefetch:", prefetch)
 	else S_YNO("prefetch-key:", prefetch_key)
 	else S_YNO("deny-any:", deny_any)
@@ -774,6 +781,7 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	else S_YNO("aggressive-nsec:", aggressive_nsec)
 	else S_YNO("ignore-cd-flag:", ignore_cd)
 	else S_YNO("disable-edns-do:", disable_edns_do)
+	else S_YNO("enable-edns-sigtag-mtl:", enable_edns_sigtag_mtl)
 	else if(strcmp(opt, "serve-expired:") == 0)
 	{ IS_YES_OR_NO; cfg->serve_expired = (strcmp(val, "yes") == 0);
 	  SERVE_EXPIRED = cfg->serve_expired; }
@@ -1160,6 +1168,8 @@ config_get_option(struct config_file* cfg, const char* opt,
 	else O_DEC(opt, "ip-dscp", ip_dscp)
 	else O_MEM(opt, "rrset-cache-size", rrset_cache_size)
 	else O_DEC(opt, "rrset-cache-slabs", rrset_cache_slabs)
+	else O_MEM(opt, "ladder-cache-size", ladder_cache_size)
+	else O_DEC(opt, "ladder-cache-slabs", ladder_cache_slabs)	
 	else O_YNO(opt, "prefetch-key", prefetch_key)
 	else O_YNO(opt, "prefetch", prefetch)
 	else O_YNO(opt, "deny-any", deny_any)
@@ -1267,6 +1277,7 @@ config_get_option(struct config_file* cfg, const char* opt,
 	else O_YNO(opt, "aggressive-nsec", aggressive_nsec)
 	else O_YNO(opt, "ignore-cd-flag", ignore_cd)
 	else O_YNO(opt, "disable-edns-do", disable_edns_do)
+	else O_YNO(opt, "enable-edns-sigtag-mtl", enable_edns_sigtag_mtl)
 	else O_YNO(opt, "serve-expired", serve_expired)
 	else O_DEC(opt, "serve-expired-ttl", serve_expired_ttl)
 	else O_YNO(opt, "serve-expired-ttl-reset", serve_expired_ttl_reset)

@@ -665,6 +665,43 @@ AS_IF([test x_$enable_alloc_checks = x_yes],[
 	])
 ])
 
+AC_ARG_ENABLE(pqc-algo-ml-dsa, AS_HELP_STRING([--enable-pqc-algo-ml-dsa[=algocode]],[Enables signing with ML-DSA signatures. Algocode defaults to 245]))
+pqc_algo_ml_dsa=""
+case "$enable_pqc_algo_ml_dsa" in
+	""|no)
+		;;
+	yes)
+		AC_DEFINE_UNQUOTED([PQC_ALGO_ML_DSA], [245], [Define this to enable zone signing with ML-DSA signatures])
+		;;
+	*)
+		AC_DEFINE_UNQUOTED([PQC_ALGO_ML_DSA], [$enable_pqc_algo_ml_dsa], [Define this to enable zone signing with ML-DSA signatures])
+		;;
+esac
+
+AC_ARG_ENABLE(pqc-algo-slh-dsa-shake, AS_HELP_STRING([--enable-pqc-algo-slh-dsa-shake[=algocode]],[Enables signing with SLH-DSA-SHAKE signatures. Algocode defaults to 247]))
+pqc_algo_slh_dsa_shake=""
+case "$enable_pqc_algo_slh_dsa_shake" in
+	""|no)
+		;;
+	yes)
+		AC_DEFINE_UNQUOTED([PQC_ALGO_SLH_DSA_SHAKE], [247], [Define this to enable zone signing with SLH-DSA-SHAKE signatures])
+		;;
+	*)
+		AC_DEFINE_UNQUOTED([PQC_ALGO_SLH_DSA_SHAKE], [$enable_pqc_algo_slh_dsa_shake], [Define this to enable zone signing with SLH-DSA-SHAKE signatures])
+		;;
+esac
+
+# add option to enable MTL mode algorithms
+AC_ARG_ENABLE(pqc-algo-mtl-mode, AS_HELP_STRING([--enable-pqc-algo-mtl-mode],[Enables signing with MTL mode algorithms.]))
+case "$enable_pqc_algo_mtl_mode" in
+	""|no)
+		;;
+	*)
+		AC_DEFINE_UNQUOTED([PQC_ALGO_MTL_ENABLED], [1], [Define this to enable mtl mode signatures])
+		AC_SEARCH_LIBS([mtl_initns], [mtlslib], ,[AC_MSG_ERROR(an acceptable version of mtllib was not found)])
+		;;
+esac
+
 # check windows threads (we use them, not pthreads, on windows).
 if test "$on_mingw" = "yes"; then
 # check windows threads

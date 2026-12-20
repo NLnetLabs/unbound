@@ -47,6 +47,7 @@
 #include "services/localzone.h"
 #include "services/cache/rrset.h"
 #include "services/cache/infra.h"
+#include "services/cache/ladder.h"
 #include "services/authzone.h"
 #include "services/listen_dnsport.h"
 #include "util/data/msgreply.h"
@@ -110,6 +111,10 @@ context_finalize(struct ub_ctx* ctx)
 	ctx->env->rrset_cache = rrset_cache_adjust(ctx->env->rrset_cache,
 		ctx->env->cfg, ctx->env->alloc);
 	if(!ctx->env->rrset_cache)
+		return UB_NOMEM;
+	ctx->env->ladder_cache = ladder_cache_adjust(ctx->env->ladder_cache,
+		ctx->env->cfg);
+	if(!ctx->env->ladder_cache)
 		return UB_NOMEM;
 	ctx->env->infra_cache = infra_adjust(ctx->env->infra_cache, cfg);
 	if(!ctx->env->infra_cache)

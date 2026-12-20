@@ -21,7 +21,8 @@ STATS_IGNORE_TIME_SPECIFIC="\
 ^total.recursion.time.median=
 ^time.now=
 ^time.up=
-^time.elapsed="
+^time.elapsed=
+^time.valops.alg="
 
 # Usage dependent stats.
 STATS_IGNORE_USAGE_SPECIFIC="\
@@ -454,6 +455,12 @@ num.query.opcode.QUERY=1
 num.query.type.A=1
 num.query.udpout=9
 num.valops=6
+upstream.rrsig.alg.8.rrsig_bytes=1881
+upstream.rrsig.alg.8.rrsigs=7
+upstream.rrsig.algset.8.1.bytes=4757
+upstream.rrsig.algset.8.1.max_bytes=752
+upstream.rrsig.algset.8.1.responses=7
+upstream.rrsig.algset.8.1.rrsig_bytes=1881
 rrset.cache.count=5
 total.num.cachemiss=1
 total.num.dns_error_reports=1

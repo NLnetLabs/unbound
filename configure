@@ -897,6 +897,9 @@ enable_systemd
 enable_alloc_checks
 enable_alloc_lite
 enable_alloc_nonregional
+enable_pqc_algo_ml_dsa
+enable_pqc_algo_slh_dsa_shake
+enable_pqc_algo_mtl_mode
 with_pthreads
 with_solaris_threads
 with_syslog_facility
@@ -1611,6 +1614,14 @@ Optional Features:
                           enable nonregional allocs, slow but exposes regional
                           allocations to other memory purifiers, for debug
                           purposes
+  --enable-pqc-algo-ml-dsa=algocode
+                          Enables signing with ML-DSA signatures. Algocode
+                          defaults to 245
+  --enable-pqc-algo-slh-dsa-shake=algocode
+                          Enables signing with SLH-DSA-SHAKE signatures.
+                          Algocode defaults to 247
+  --enable-pqc-algo-mtl-mode
+                          Enables signing with MTL mode algorithms.
   --disable-swig-version-check
                           Disable swig version check to build python modules
                           with older swig even though that is unreliable
@@ -18135,6 +18146,128 @@ fi
 fi
 
 fi
+
+# Check whether --enable-pqc-algo-ml-dsa was given.
+if test ${enable_pqc_algo_ml_dsa+y}
+then :
+  enableval=$enable_pqc_algo_ml_dsa;
+fi
+
+pqc_algo_ml_dsa=""
+case "$enable_pqc_algo_ml_dsa" in
+	""|no)
+		;;
+	yes)
+
+printf "%s\n" "#define PQC_ALGO_ML_DSA 245" >>confdefs.h
+
+		;;
+	*)
+
+printf "%s\n" "#define PQC_ALGO_ML_DSA $enable_pqc_algo_ml_dsa" >>confdefs.h
+
+		;;
+esac
+
+# Check whether --enable-pqc-algo-slh-dsa-shake was given.
+if test ${enable_pqc_algo_slh_dsa_shake+y}
+then :
+  enableval=$enable_pqc_algo_slh_dsa_shake;
+fi
+
+pqc_algo_slh_dsa_shake=""
+case "$enable_pqc_algo_slh_dsa_shake" in
+	""|no)
+		;;
+	yes)
+
+printf "%s\n" "#define PQC_ALGO_SLH_DSA_SHAKE 247" >>confdefs.h
+
+		;;
+	*)
+
+printf "%s\n" "#define PQC_ALGO_SLH_DSA_SHAKE $enable_pqc_algo_slh_dsa_shake" >>confdefs.h
+
+		;;
+esac
+
+# add option to enable MTL mode algorithms
+# Check whether --enable-pqc-algo-mtl-mode was given.
+if test ${enable_pqc_algo_mtl_mode+y}
+then :
+  enableval=$enable_pqc_algo_mtl_mode;
+fi
+
+case "$enable_pqc_algo_mtl_mode" in
+	""|no)
+		;;
+	*)
+
+printf "%s\n" "#define PQC_ALGO_MTL_ENABLED 1" >>confdefs.h
+
+		{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for library containing mtl_initns" >&5
+printf %s "checking for library containing mtl_initns... " >&6; }
+if test ${ac_cv_search_mtl_initns+y}
+then :
+  printf %s "(cached) " >&6
+else $as_nop
+  ac_func_search_save_LIBS=$LIBS
+cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+/* Override any GCC internal prototype to avoid an error.
+   Use char because int might match the return type of a GCC
+   builtin and then its argument prototype would still apply.  */
+char mtl_initns ();
+int
+main (void)
+{
+return mtl_initns ();
+  ;
+  return 0;
+}
+_ACEOF
+for ac_lib in '' mtlslib
+do
+  if test -z "$ac_lib"; then
+    ac_res="none required"
+  else
+    ac_res=-l$ac_lib
+    LIBS="-l$ac_lib  $ac_func_search_save_LIBS"
+  fi
+  if ac_fn_c_try_link "$LINENO"
+then :
+  ac_cv_search_mtl_initns=$ac_res
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext
+  if test ${ac_cv_search_mtl_initns+y}
+then :
+  break
+fi
+done
+if test ${ac_cv_search_mtl_initns+y}
+then :
+
+else $as_nop
+  ac_cv_search_mtl_initns=no
+fi
+rm conftest.$ac_ext
+LIBS=$ac_func_search_save_LIBS
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $ac_cv_search_mtl_initns" >&5
+printf "%s\n" "$ac_cv_search_mtl_initns" >&6; }
+ac_res=$ac_cv_search_mtl_initns
+if test "$ac_res" != no
+then :
+  test "$ac_res" = "none required" || LIBS="$ac_res $LIBS"
+
+else $as_nop
+  as_fn_error $? "an acceptable version of mtllib was not found" "$LINENO" 5
+fi
+
+		;;
+esac
 
 # check windows threads (we use them, not pthreads, on windows).
 if test "$on_mingw" = "yes"; then

@@ -155,6 +155,42 @@ struct mesh_area {
 	/** stats, number of dns error reports generated */
 	size_t num_dns_error_reports;
 
+	// For part of MTL cohort study.
+	/** (extended stats) number of validation operations that succeeded, 
+	 * per DNSSEC algorithm */
+	size_t val_ops_algo[UB_STATS_ALGO_NUM];
+	/** (extended stats) time spent in signature verification that succeeded, 
+	 * per DNSSEC algorithm, in nanoseconds */
+	long long val_time_algo_nanosec[UB_STATS_ALGO_NUM];
+	/** (extended stats) upstream responses where all RRSIGs have the same
+	 * algorithm, per algorithm, binned by number of RRSIGs */
+	struct ub_rrsig_count_stats 
+		rrsig_resp[UB_STATS_ALGO_NUM][UB_STATS_RRSIG_COUNT_NUM];
+	/** (extended stats) upstream responses with RRSIGs of more than one
+	 * algorithm, binned by number of RRSIGs */
+	struct ub_rrsig_count_stats rrsig_resp_mixed[UB_STATS_RRSIG_COUNT_NUM];
+	/** (extended stats) RRSIGs in upstream responses, per algorithm */
+	long long rrsig_alg_count[UB_STATS_ALGO_NUM];
+	/** (extended stats) RRSIG rdata bytes in upstream responses, per algorithm */
+	long long rrsig_alg_bytes[UB_STATS_ALGO_NUM];
+
+	/** (extended stats) MTL signed-ladder check counters */
+	long long mtl_ladder_full;
+	long long mtl_ladder_cached;
+	long long mtl_ladder_inner;
+	long long mtl_ladder_inner_fail;
+	/** (extended stats) MTL condensed-signature check counters */
+	long long mtl_condensed_verify;
+	long long mtl_condensed_candidates;
+	long long mtl_condensed_fail;
+	/** (extended stats) MTL Merkle proof verification attempts */
+	long long mtl_proof_verify;
+	/** (extended stats) MTL message pre-scan counters */
+	long long mtl_preverify_scan;
+	long long mtl_preverify_carriers;
+	/** (extended stats) malformed MTL signature rejections */
+	long long mtl_parse_reject;
+
 	/** backup of query if other operations recurse and need the
 	 * network buffers */
 	struct sldns_buffer* qbuf_bak;
@@ -769,10 +805,36 @@ void mesh_respond_serve_expired(struct mesh_state* mstate);
  * @param unique_info: if not NULL, used to find a unique state for removal.
  */
 void mesh_remove_callback(struct mesh_area* mesh, struct query_info* qinfo,
-	uint16_t qflags, mesh_cb_func_type cb, void* cb_arg, void* unique_info);
+	uint16_t qflags, mesh_cb_func_type cb, void* cb_arg, void* unique_info);	
 
 /** Copy the client info to the query region. */
 struct respip_client_info* mesh_copy_client_info(struct regional* region,
 	struct respip_client_info* cinfo);
+
+// For part of MTL cohort study.
+/**
+ * Add the upstream RRSIG response statistics to other ones.
+ * @param dest: per algorithm bins to add to.
+ * @param dest_mixed: mixed algorithm bins to add to.
+ * @param src: per algorithm bins with counts to add.
+ * @param src_mixed: mixed algorithm bins with counts to add.
+ */
+void rrsig_resp_stats_add(
+	struct ub_rrsig_count_stats dest[][UB_STATS_RRSIG_COUNT_NUM],
+	struct ub_rrsig_count_stats* dest_mixed,
+	const struct ub_rrsig_count_stats src[][UB_STATS_RRSIG_COUNT_NUM],
+	const struct ub_rrsig_count_stats* src_mixed
+);
+
+/**
+ * Account for an upstream response that contains RRSIGs in the statistics.
+ * @param mesh: the mesh with the statistics of the thread.
+ * @param prs: the parsed response.
+ * @param pkt: the response packet.
+ * @param tcp: true if the response was received over TCP.
+ */
+void mesh_stats_rrsig_response(struct mesh_area* mesh, struct msg_parse* prs, 
+	struct sldns_buffer* pkt, int tcp);
+
 
 #endif /* SERVICES_MESH_H */

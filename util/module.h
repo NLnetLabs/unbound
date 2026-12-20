@@ -165,6 +165,7 @@ struct slabhash;
 struct query_info;
 struct edns_data;
 struct regional;
+struct mtl_ladder_list;
 struct worker;
 struct comm_base;
 struct auth_zones;
@@ -342,6 +343,12 @@ struct module_env {
 	struct slabhash* msg_cache;
 	/** shared rrset cache */
 	struct rrset_cache* rrset_cache;
+	/** shared ladder cache */
+	struct ladder_cache* ladder_cache;
+	/** query-local authenticated MTL ladders for the current message */
+	struct mtl_ladder_list* mtl_ladders;
+	/** region that owns query-local MTL ladder entries */
+	struct regional* mtl_ladder_region;
 	/** shared infrastructure cache (edns, lameness) */
 	struct infra_cache* infra_cache;
 	/** shared key cache */

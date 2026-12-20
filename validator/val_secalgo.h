@@ -140,11 +140,13 @@ int dnskey_algo_id_is_supported(int id);
  * @param key: public key data from DNSKEY RR.
  * @param keylen: length of keydata.
  * @param reason: bogus reason in more detail.
+ * @param env: The module environment the quere is running in. 
  * @return secure if verification succeeded, bogus on crypto failure,
  *	unchecked on format errors and alloc failures.
  */
 enum sec_status verify_canonrrset(struct sldns_buffer* buf, int algo,
 	unsigned char* sigblock, unsigned int sigblock_len,
-	unsigned char* key, unsigned int keylen, char** reason);
+	unsigned char* key, unsigned int keylen, char** reason,
+	struct module_env* env);
 
 #endif /* VALIDATOR_VAL_SECALGO_H */
