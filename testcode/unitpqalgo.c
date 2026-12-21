@@ -55,6 +55,7 @@
 #include "sldns/keyraw.h"
 
 #include "unitpqalgo_mtl_sig.h"
+#include "unitpqalgo_dup_ladder.h"
 
 #include "util/data/packed_rrset.h"
 #include "validator/val_pqalgo.h"
@@ -677,6 +678,171 @@ test_pqalgo_local_ladder_cache(void)
     test_setup_test_env_free(env);
 }
 
+/** Build a minimal A RRset carrying one condensed algorithm-19 RRSIG. */
+static void
+test_make_condensed_rrset(struct regional* region,
+    struct ub_packed_rrset_key* rrset, const uint8_t* condensed,
+    size_t condensed_len)
+{
+    struct packed_rrset_data* d;
+    size_t total = 2, len0 = 6, len1 = 2 + condensed_len, dsize;
+    uint8_t* p;
+
+    memset(rrset, 0, sizeof(*rrset));
+    dsize = sizeof(struct packed_rrset_data) +
+        total * sizeof(size_t) + total * sizeof(uint8_t*) +
+        total * sizeof(time_t) + len0 + len1;
+    d = (struct packed_rrset_data*)regional_alloc(region, dsize);
+    unit_assert(d != NULL);
+    memset(d, 0, dsize);
+    d->count = 1;
+    d->rrsig_count = 1;
+    d->rr_len = (size_t*)((uint8_t*)d + sizeof(*d));
+    d->rr_data = (uint8_t**)&d->rr_len[total];
+    d->rr_ttl = (time_t*)&d->rr_data[total];
+    p = (uint8_t*)&d->rr_ttl[total];
+    d->rr_len[0] = len0;
+    d->rr_data[0] = p;
+    p += len0;
+    d->rr_len[1] = len1;
+    d->rr_data[1] = p;
+    d->rr_data[1][0] = (uint8_t)((len1 - 2) >> 8);
+    d->rr_data[1][1] = (uint8_t)((len1 - 2) & 0xff);
+    memcpy(d->rr_data[1] + 2, condensed, condensed_len);
+    rrset->entry.data = d;
+}
+
+static void
+test_check_expanded_tail(struct ub_packed_rrset_key* rrset,
+    size_t condensed_len, const uint8_t* tail, size_t tail_len)
+{
+    struct packed_rrset_data* nd =
+        (struct packed_rrset_data*)rrset->entry.data;
+    uint16_t rdlen;
+
+    unit_assert(nd->rr_len[1] == 2 + condensed_len + tail_len);
+    rdlen = (uint16_t)(nd->rr_len[1] - 2);
+    unit_assert(nd->rr_data[1][0] == (uint8_t)(rdlen >> 8));
+    unit_assert(nd->rr_data[1][1] == (uint8_t)(rdlen & 0xff));
+    unit_assert(memcmp(nd->rr_data[1] + 2 + condensed_len, tail,
+        tail_len) == 0);
+}
+
+/**
+ * Two independently authenticated ladders share key, signer and SID but have
+ * different roots; cached and query-local selection must choose the exact
+ * ladder that authenticated each proof, before and after cache eviction, and
+ * expand with that ladder's tail.
+ */
+static void
+test_pqalgo_ambiguous_authenticated_ladders(void)
+{
+    struct module_env* env = test_setup_test_env();
+    struct regional* region = regional_create();
+    struct mtl_ladder_list list;
+    struct domain_name signer_name;
+    struct ub_packed_rrset_key rrset;
+    char labels[] = {3, 'd', 'u', 'p', 5, 's', 'u', 'i', 't', 'e',
+        8, 's', 'k', '8', 's', 'c', 'o', 't', 't', 4, 'l', 'o', 'v', 'e', 0};
+    sldns_buffer* sig_message;
+    PQC_DNSSEC_ALGOS* alg = val_algo_props("MTL-ML-DSA-44");
+    size_t tail_a_len = pqctest_dup_full_a_buffer_len -
+        PQCTEST_DUP_CONDENSED_A_LEN;
+    size_t tail_b_len = pqctest_dup_full_b_buffer_len -
+        PQCTEST_DUP_CONDENSED_B_LEN;
+    const uint8_t* tail_a = &pqctest_dup_full_a_buffer[
+        PQCTEST_DUP_CONDENSED_A_LEN];
+    const uint8_t* tail_b = &pqctest_dup_full_b_buffer[
+        PQCTEST_DUP_CONDENSED_B_LEN];
+
+    unit_assert(region != NULL);
+    unit_assert(alg != NULL);
+    memset(&list, 0, sizeof(list));
+    signer_name.length = sizeof(labels);
+    memcpy(signer_name.labels, labels, signer_name.length);
+    sig_message = sldns_buffer_new(pqctest_dup_message_buffer_len);
+    sldns_buffer_write(sig_message, &pqctest_dup_message_buffer[0],
+        pqctest_dup_message_buffer_len);
+
+    env->mtl_ladders = NULL;
+    env->mtl_ladder_region = NULL;
+    unit_assert(pqalgo_verify_rrsig_mtl_ladder(&pqctest_dup_full_b_buffer[0],
+        pqctest_dup_full_b_buffer_len, &pqctest_dup_pubkey_buffer[0],
+        pqctest_dup_pubkey_buffer_len, alg->number, env, &signer_name) ==
+        LDNS_STATUS_OK);
+    unit_assert(pqalgo_verify_rrsig_mtl_ladder(&pqctest_dup_full_a_buffer[0],
+        pqctest_dup_full_a_buffer_len, &pqctest_dup_pubkey_buffer[0],
+        pqctest_dup_pubkey_buffer_len, alg->number, env, &signer_name) ==
+        LDNS_STATUS_OK);
+    unit_assert(memcmp(tail_a, tail_b, 64) != 0);
+    unit_assert(tail_a_len != tail_b_len);
+
+    /* Both exact ladders are in the global cache; each condensed proof must
+     * select its own tail. */
+    env->mtl_ladders = &list;
+    env->mtl_ladder_region = region;
+    test_make_condensed_rrset(region, &rrset,
+        &pqctest_dup_full_a_buffer[0], PQCTEST_DUP_CONDENSED_A_LEN);
+    env->mtl_expand_rrset = &rrset;
+    env->mtl_expand_sig_idx = 1;
+    unit_assert(pqalgo_verify_rrsig(sig_message,
+        &pqctest_dup_full_a_buffer[0], PQCTEST_DUP_CONDENSED_A_LEN,
+        &pqctest_dup_pubkey_buffer[0], pqctest_dup_pubkey_buffer_len,
+        alg->number, env) == sec_status_secure);
+    test_check_expanded_tail(&rrset, PQCTEST_DUP_CONDENSED_A_LEN,
+        tail_a, tail_a_len);
+
+    test_make_condensed_rrset(region, &rrset,
+        &pqctest_dup_full_b_buffer[0], PQCTEST_DUP_CONDENSED_B_LEN);
+    env->mtl_expand_rrset = &rrset;
+    unit_assert(pqalgo_verify_rrsig(sig_message,
+        &pqctest_dup_full_b_buffer[0], PQCTEST_DUP_CONDENSED_B_LEN,
+        &pqctest_dup_pubkey_buffer[0], pqctest_dup_pubkey_buffer_len,
+        alg->number, env) == sec_status_secure);
+    test_check_expanded_tail(&rrset, PQCTEST_DUP_CONDENSED_B_LEN,
+        tail_b, tail_b_len);
+
+    /* Retain both independently authenticated ladders query-locally, evict
+     * the global ladder cache, and repeat exact tail expansion. */
+    unit_assert(pqalgo_verify_rrsig_mtl_ladder(&pqctest_dup_full_b_buffer[0],
+        pqctest_dup_full_b_buffer_len, &pqctest_dup_pubkey_buffer[0],
+        pqctest_dup_pubkey_buffer_len, alg->number, env, &signer_name) ==
+        LDNS_STATUS_OK);
+    unit_assert(pqalgo_verify_rrsig_mtl_ladder(&pqctest_dup_full_a_buffer[0],
+        pqctest_dup_full_a_buffer_len, &pqctest_dup_pubkey_buffer[0],
+        pqctest_dup_pubkey_buffer_len, alg->number, env, &signer_name) ==
+        LDNS_STATUS_OK);
+    unit_assert(list.head != NULL && list.head->next != NULL);
+    ladder_cache_clear(env->ladder_cache);
+
+    test_make_condensed_rrset(region, &rrset,
+        &pqctest_dup_full_a_buffer[0], PQCTEST_DUP_CONDENSED_A_LEN);
+    env->mtl_expand_rrset = &rrset;
+    unit_assert(pqalgo_verify_rrsig(sig_message,
+        &pqctest_dup_full_a_buffer[0], PQCTEST_DUP_CONDENSED_A_LEN,
+        &pqctest_dup_pubkey_buffer[0], pqctest_dup_pubkey_buffer_len,
+        alg->number, env) == sec_status_secure);
+    test_check_expanded_tail(&rrset, PQCTEST_DUP_CONDENSED_A_LEN,
+        tail_a, tail_a_len);
+
+    test_make_condensed_rrset(region, &rrset,
+        &pqctest_dup_full_b_buffer[0], PQCTEST_DUP_CONDENSED_B_LEN);
+    env->mtl_expand_rrset = &rrset;
+    unit_assert(pqalgo_verify_rrsig(sig_message,
+        &pqctest_dup_full_b_buffer[0], PQCTEST_DUP_CONDENSED_B_LEN,
+        &pqctest_dup_pubkey_buffer[0], pqctest_dup_pubkey_buffer_len,
+        alg->number, env) == sec_status_secure);
+    test_check_expanded_tail(&rrset, PQCTEST_DUP_CONDENSED_B_LEN,
+        tail_b, tail_b_len);
+
+    env->mtl_expand_rrset = NULL;
+    env->mtl_ladders = NULL;
+    env->mtl_ladder_region = NULL;
+    sldns_buffer_free(sig_message);
+    regional_destroy(region);
+    test_setup_test_env_free(env);
+}
+
 /**
  * A validated condensed RRSIG is expanded with the exact authenticated signed
  * ladder in the query-region RRset copy, independently of the global cache.
@@ -812,5 +978,6 @@ void pqalgo_test(void)
     test_pqalgo_verify_rrsig();
     test_pqalgo_local_ladder_cache();
     test_pqalgo_expands_condensed_rrsig();
+    test_pqalgo_ambiguous_authenticated_ladders();
 #endif
 }

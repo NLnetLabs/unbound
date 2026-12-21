@@ -234,8 +234,19 @@ struct val_qstate {
 	int suspend_count;
 	/** Query-local authenticated MTL ladders for this validation operation */
 	struct mtl_ladder_list mtl_ladders;
-	/** True when message MTL ladder pre-scan completed for this operation */
+	/** True when message MTL ladder pre-scan completed for this stage */
 	int mtl_preverify_done;
+	/** Stage identity covered by mtl_preverify_done */
+	struct reply_info* mtl_preverify_reply;
+	struct key_entry_key* mtl_preverify_key;
+	uint8_t* mtl_preverify_signer;
+	size_t mtl_preverify_signer_len;
+	size_t mtl_preverify_skip;
+	size_t mtl_preverify_an_numrrsets;
+	size_t mtl_preverify_ns_numrrsets;
+	size_t mtl_preverify_ar_numrrsets;
+	size_t mtl_preverify_rrset_count;
+	uint64_t mtl_preverify_rrset_hash;
 
 	/** Number of DNSKEY RRSIG validation attempts. This is the number of
 	 * cryptographic operations done for the mesh state. */

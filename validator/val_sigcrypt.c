@@ -663,8 +663,8 @@ dnskeyset_verify_rrset_sig(struct module_env* env, struct val_env* ve,
 	return sec_status_bogus;
 }
 
-enum sec_status 
-dnskeyset_verify_rrset(struct module_env* env, struct val_env* ve,
+static enum sec_status
+dnskeyset_verify_rrset_impl(struct module_env* env, struct val_env* ve,
 	struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
 	uint8_t* sigalg, char** reason, sldns_ede_code *reason_bogus,
 	sldns_pkt_section section, struct module_qstate* qstate,
@@ -745,6 +745,26 @@ dnskeyset_verify_rrset(struct module_env* env, struct val_env* ve,
 	return sec_status_bogus;
 }
 
+/* Bind the validator query context around public verification entry points
+ * so direct DS/trust-anchor DNSKEY checks charge the active MTL budget. */
+enum sec_status
+dnskeyset_verify_rrset(struct module_env* env, struct val_env* ve,
+	struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
+	uint8_t* sigalg, char** reason, sldns_ede_code *reason_bogus,
+	sldns_pkt_section section, struct module_qstate* qstate,
+	struct val_qstate* vq, int* verified, char* reasonbuf,
+	size_t reasonlen)
+{
+	struct val_qstate* saved_vq = env->mtl_vq;
+	enum sec_status sec;
+	env->mtl_vq = vq;
+	sec = dnskeyset_verify_rrset_impl(env, ve, rrset, dnskey, sigalg,
+		reason, reason_bogus, section, qstate, vq, verified,
+		reasonbuf, reasonlen);
+	env->mtl_vq = saved_vq;
+	return sec;
+}
+
 void algo_needs_reason(int alg, char** reason, char* s, char* reasonbuf,
 	size_t reasonlen)
 {
@@ -757,8 +777,8 @@ void algo_needs_reason(int alg, char** reason, char* s, char* reasonbuf,
 	*reason = reasonbuf;
 }
 
-enum sec_status
-dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
+static enum sec_status
+dnskey_verify_rrset_impl(struct module_env* env, struct val_env* ve,
         struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
 	size_t dnskey_idx, char** reason, sldns_ede_code *reason_bogus,
 	sldns_pkt_section section, struct module_qstate* qstate,
@@ -839,6 +859,24 @@ dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
 	}
 	verbose(VERB_ALGO, "rrset failed to verify: all signatures are bogus");
 	return sec_status_bogus;
+}
+
+/* Direct DNSKEY authentication (DS/trust-anchor paths) uses this entry point
+ * with a validator query state; expose that state to MTL attempt charging. */
+enum sec_status
+dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
+        struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
+        size_t dnskey_idx, char** reason, sldns_ede_code *reason_bogus,
+        sldns_pkt_section section, struct module_qstate* qstate,
+        struct val_qstate* vq, size_t* num_tagmatches)
+{
+	struct val_qstate* saved_vq = env->mtl_vq;
+	enum sec_status sec;
+	env->mtl_vq = vq;
+	sec = dnskey_verify_rrset_impl(env, ve, rrset, dnskey, dnskey_idx,
+		reason, reason_bogus, section, qstate, vq, num_tagmatches);
+	env->mtl_vq = saved_vq;
+	return sec;
 }
 
 /**
