@@ -691,8 +691,8 @@ case "$enable_pqc_algo_slh_dsa_shake" in
 		;;
 esac
 
-# add option to enable MTL mode algorithms
-AC_ARG_ENABLE(pqc-algo-mtl-mode, AS_HELP_STRING([--enable-pqc-algo-mtl-mode],[Enables signing with MTL mode algorithms.]))
+# add option to enable MTL mode algorithm validation
+AC_ARG_ENABLE(pqc-algo-mtl-mode, AS_HELP_STRING([--enable-pqc-algo-mtl-mode],[Enable validation of MTL-mode DNSSEC algorithms.]))
 case "$enable_pqc_algo_mtl_mode" in
 	""|no)
 		;;

@@ -1621,7 +1621,7 @@ Optional Features:
                           Enables signing with SLH-DSA-SHAKE signatures.
                           Algocode defaults to 247
   --enable-pqc-algo-mtl-mode
-                          Enables signing with MTL mode algorithms.
+                          Enable validation of MTL-mode DNSSEC algorithms.
   --disable-swig-version-check
                           Disable swig version check to build python modules
                           with older swig even though that is unreliable
@@ -18191,7 +18191,7 @@ printf "%s\n" "#define PQC_ALGO_SLH_DSA_SHAKE $enable_pqc_algo_slh_dsa_shake" >>
 		;;
 esac
 
-# add option to enable MTL mode algorithms
+# add option to enable MTL mode algorithm validation
 # Check whether --enable-pqc-algo-mtl-mode was given.
 if test ${enable_pqc_algo_mtl_mode+y}
 then :
