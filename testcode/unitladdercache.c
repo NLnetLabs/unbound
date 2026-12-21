@@ -910,9 +910,11 @@ test_ladder_cache_binding_and_local(void)
     ladder_buffer_get_sid(ladder1, hash_size, &sid);
     found = ladder_cache_find_ladder(lc, &sid, hash_size, &signer_name, NULL);
     unit_assert(found != NULL);
+    unit_assert(ladder_cache_is_ladder_equal(found, ladder1) == 1);
     mtllib_buffer_free(found);
     found = ladder_cache_find_ladder(lc, &sid, hash_size, &signer_name, key1);
     unit_assert(found != NULL);
+    unit_assert(ladder_cache_is_ladder_equal(found, ladder1) == 1);
     mtllib_buffer_free(found);
 
     /* A second ladder for the same SID/signer makes wildcard lookup ambiguous. */
@@ -920,9 +922,11 @@ test_ladder_cache_binding_and_local(void)
     unit_assert(ladder_cache_find_ladder(lc, &sid, hash_size, &signer_name, NULL) == NULL);
     found = ladder_cache_find_ladder(lc, &sid, hash_size, &signer_name, key1);
     unit_assert(found != NULL);
+    unit_assert(ladder_cache_is_ladder_equal(found, ladder1) == 1);
     mtllib_buffer_free(found);
     found = ladder_cache_find_ladder(lc, &sid, hash_size, &signer_name, key2);
     unit_assert(found != NULL);
+    unit_assert(ladder_cache_is_ladder_equal(found, ladder2) == 1);
     mtllib_buffer_free(found);
 
     unit_assert(ladder_buffer_covers_index(ladder1, hash_size, 0) == 1);

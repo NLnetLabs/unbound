@@ -301,6 +301,8 @@ val_deinit(struct module_env* env, int id)
 static struct val_qstate*
 val_new_getmsg(struct module_qstate* qstate, struct val_qstate* vq)
 {
+	vq->mtl_ladders.head = NULL;
+	vq->mtl_preverify_done = 0;
 	if(!qstate->return_msg || qstate->return_rcode != LDNS_RCODE_NOERROR) {
 		/* create a message to verify */
 		verbose(VERB_ALGO, "constructing reply for validation");
@@ -746,9 +748,15 @@ validate_msg_signatures_impl(struct module_qstate* qstate, struct val_qstate* vq
 
 	/* Authenticate full MTL ladders in the message before RRset validation
 	 * so condensed signatures are order-independent and independent of
-	 * global ladder cache eviction. */
-	pqalgo_mtl_preverify_message(env, chase_reply, key_entry,
-		qstate->region, vq);
+	 * global ladder cache eviction. Keep the query-local result across
+	 * validation suspension. */
+	if(!vq->mtl_preverify_done) {
+		if(env->mtl_ladders != NULL) {
+			pqalgo_mtl_preverify_message(env, chase_reply, key_entry,
+				qstate->region, vq);
+		}
+		vq->mtl_preverify_done = 1;
+	}
 
 	/* validate the ANSWER section */
 	for(i=0; i<chase_reply->an_numrrsets; i++) {
@@ -926,15 +934,18 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 	struct reply_info* chase_reply, struct key_entry_key* key_entry,
 	int* suspend, int id)
 {
-	struct mtl_ladder_list local_ladders;
+	struct mtl_ladder_list* saved_ladders = env->mtl_ladders;
+	struct regional* saved_region = env->mtl_ladder_region;
+	struct val_qstate* saved_vq = env->mtl_vq;
 	int result;
-	local_ladders.head = NULL;
-	env->mtl_ladders = &local_ladders;
+	env->mtl_ladders = &vq->mtl_ladders;
 	env->mtl_ladder_region = qstate->region;
+	env->mtl_vq = vq;
 	result = validate_msg_signatures_impl(qstate, vq, env, ve,
 		chase_reply, key_entry, suspend, id);
-	env->mtl_ladders = NULL;
-	env->mtl_ladder_region = NULL;
+	env->mtl_ladders = saved_ladders;
+	env->mtl_ladder_region = saved_region;
+	env->mtl_vq = saved_vq;
 	return result;
 }
 

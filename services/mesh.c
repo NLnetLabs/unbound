@@ -2442,6 +2442,7 @@ mesh_stats_clear(struct mesh_area* mesh)
 	mesh->mtl_proof_verify = 0;
 	mesh->mtl_preverify_scan = 0;
 	mesh->mtl_preverify_carriers = 0;
+	mesh->mtl_preverify_candidates = 0;
 	mesh->mtl_parse_reject = 0;
 
 	mesh->ans_expired = 0;

@@ -931,6 +931,7 @@ struct ub_server_stats {
 	long long mtl_preverify_scan;
 	/** number of MTL full ladders authenticated during pre-scan */
 	long long mtl_preverify_carriers;
+	long long mtl_preverify_candidates;
 	/** number of malformed MTL signature parse rejections */
 	long long mtl_parse_reject;
 };

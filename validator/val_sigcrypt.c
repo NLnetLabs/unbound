@@ -43,6 +43,7 @@
 #include "config.h"
 #include "validator/val_sigcrypt.h"
 #include "validator/val_secalgo.h"
+#include "validator/val_pqalgo.h"
 #include "validator/validator.h"
 #include "util/data/msgreply.h"
 #include "util/data/msgparse.h"
@@ -606,7 +607,8 @@ dnskeyset_verify_rrset_sig(struct module_env* env, struct val_env* ve,
 		numchecked ++;
 		(*numverified)++;
 
-		if(vq && vq->num_validation_attempts++ > env->cfg->val_validation_attempts) {
+		if(vq && !pqalgo_is_mtl_mode_algorithm(algo) &&
+			vq->num_validation_attempts++ > env->cfg->val_validation_attempts) {
 			*reason = "too many validation attempts";
 			if(reason_bogus)
 				*reason_bogus = LDNS_EDE_DNSSEC_BOGUS;
@@ -792,7 +794,8 @@ dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
 		if(algo != rrset_get_sig_algo(rrset, i) ||
 			tag != rrset_get_sig_keytag(rrset, i))
 			continue;
-		if(vq && vq->num_validation_attempts++ > env->cfg->val_validation_attempts) {
+		if(vq && !pqalgo_is_mtl_mode_algorithm(algo) &&
+			vq->num_validation_attempts++ > env->cfg->val_validation_attempts) {
 			*reason = "too many validation attempts";
 			if(reason_bogus)
 				*reason_bogus = LDNS_EDE_DNSSEC_BOGUS;
@@ -1873,8 +1876,16 @@ dnskey_verify_rrset_sig(struct regional* region, sldns_buffer* buf,
 
 	/* verify */
 	verify_start = val_stat_nanosec(); // For part of MTL cohort study.
+#ifdef PQC_ALGO_MTL_ENABLED
+	env->mtl_expand_rrset = rrset;
+	env->mtl_expand_sig_idx = rrnum + sig_idx;
+#endif
 	sec = verify_canonrrset(buf, (int)sig[2+2],
 		sigblock, sigblock_len, key, keylen, reason, env);
+#ifdef PQC_ALGO_MTL_ENABLED
+	env->mtl_expand_rrset = NULL;
+	env->mtl_expand_sig_idx = 0;
+#endif
 	verify_end = val_stat_nanosec(); // For part of MTL cohort study.
 
 	/* count validation operation */

@@ -102,4 +102,7 @@ void pqalgo_mtl_preverify_message(struct module_env* env,
 	struct reply_info* rep, struct key_entry_key* key_entry,
 	struct regional* region, struct val_qstate* vq);
 
+/** Charge one underlying MTL cryptographic verification attempt. */
+int pqalgo_mtl_charge_attempt(struct module_env* env);
+
 #endif /* VALIDATOR_VAL_PQALGO_H */

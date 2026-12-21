@@ -60,6 +60,7 @@
 #include "validator/val_pqalgo.h"
 #include "validator/val_secalgo.h"
 #include "validator/val_pqc_algo.h"
+#include "validator/validator.h"
 
 #ifdef PQC_ALGO_MTL_ENABLED
 /**
@@ -676,6 +677,123 @@ test_pqalgo_local_ladder_cache(void)
     test_setup_test_env_free(env);
 }
 
+/**
+ * A validated condensed RRSIG is expanded with the exact authenticated signed
+ * ladder in the query-region RRset copy, independently of the global cache.
+ */
+static void
+test_pqalgo_expands_condensed_rrsig(void)
+{
+    struct module_env* env = test_setup_test_env();
+    struct regional* region = regional_create();
+    struct mtl_ladder_list list;
+    struct domain_name signer_name;
+    struct ub_packed_rrset_key rrset;
+    struct packed_rrset_data* d;
+    struct packed_rrset_data* nd;
+    struct val_qstate vq;
+    char labels[] = {7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0};
+    sldns_buffer* sig_message;
+    PQC_DNSSEC_ALGOS* alg = val_algo_props("MTL-ML-DSA-44");
+    size_t total = 2, len0 = 6, len1 = 2 + pqctest_condensed_sig_buffer_len;
+    size_t dsize, signed_len = pqctest_full_sig_buffer_len -
+        pqctest_condensed_sig_buffer_len;
+    uint8_t* p;
+    uint16_t rdlen;
+
+    unit_assert(region != NULL);
+    unit_assert(alg != NULL);
+    memset(&list, 0, sizeof(list));
+    memset(&vq, 0, sizeof(vq));
+    memset(&rrset, 0, sizeof(rrset));
+    signer_name.length = sizeof(labels);
+    memcpy(signer_name.labels, labels, signer_name.length);
+    sig_message = sldns_buffer_new(pqctest_message_buffer_len);
+    sldns_buffer_write(sig_message, &pqctest_message_buffer[0],
+        pqctest_message_buffer_len);
+
+    env->mtl_ladders = &list;
+    env->mtl_ladder_region = region;
+    env->mtl_vq = &vq;
+    unit_assert(pqalgo_verify_rrsig_mtl_ladder(&pqctest_full_sig_buffer[0],
+        pqctest_full_sig_buffer_len, &pqctest_pubkey_buffer[0],
+        pqctest_pubkey_buffer_len, alg->number, env, &signer_name) ==
+        LDNS_STATUS_OK);
+    unit_assert(list.head != NULL);
+    ladder_cache_clear(env->ladder_cache);
+    {
+        MTLLIB_BUFFER* bad_ladder = NULL;
+        unsigned char key_hash[32];
+        test_pq_key_hash(&pqctest_pubkey_buffer[0],
+            pqctest_pubkey_buffer_len, key_hash);
+        unit_assert(mtllib_buffer_initialize(&bad_ladder, signed_len,
+            &pqctest_full_sig_buffer[pqctest_condensed_sig_buffer_len]) ==
+            MTLLIB_OK);
+        bad_ladder->buffer_position = signed_len;
+        bad_ladder->buffer_data[signed_len - 1] ^= 0x01;
+        /* Add an unrelated authenticated-tail candidate at the list head;
+         * the valid exact ladder must still be selected. */
+        unit_assert(ladder_local_add(&list, region, bad_ladder, 16,
+            &signer_name, key_hash) == 1);
+        mtllib_buffer_free(bad_ladder);
+    }
+
+    dsize = sizeof(struct packed_rrset_data) +
+        total * sizeof(size_t) + total * sizeof(uint8_t*) +
+        total * sizeof(time_t) + len0 + len1;
+    d = (struct packed_rrset_data*)regional_alloc(region, dsize);
+    unit_assert(d != NULL);
+    memset(d, 0, dsize);
+    d->count = 1;
+    d->rrsig_count = 1;
+    d->rr_len = (size_t*)((uint8_t*)d + sizeof(*d));
+    d->rr_data = (uint8_t**)&d->rr_len[total];
+    d->rr_ttl = (time_t*)&d->rr_data[total];
+    p = (uint8_t*)&d->rr_ttl[total];
+    d->rr_len[0] = len0;
+    d->rr_data[0] = p;
+    p += len0;
+    d->rr_len[1] = len1;
+    d->rr_data[1] = p;
+    d->rr_data[1][0] = (uint8_t)((len1 - 2) >> 8);
+    d->rr_data[1][1] = (uint8_t)((len1 - 2) & 0xff);
+    memcpy(d->rr_data[1] + 2, &pqctest_condensed_sig_buffer[0],
+        pqctest_condensed_sig_buffer_len);
+    rrset.entry.data = d;
+    env->mtl_expand_rrset = &rrset;
+    env->mtl_expand_sig_idx = 1;
+
+    unit_assert(pqalgo_verify_rrsig(sig_message,
+        &pqctest_condensed_sig_buffer[0],
+        pqctest_condensed_sig_buffer_len,
+        &pqctest_pubkey_buffer[0], pqctest_pubkey_buffer_len,
+        alg->number, env) == sec_status_secure);
+    nd = (struct packed_rrset_data*)rrset.entry.data;
+    unit_assert(nd != d);
+    unit_assert(nd->rr_len[1] == len1 + signed_len);
+    rdlen = (uint16_t)(nd->rr_len[1] - 2);
+    unit_assert(nd->rr_data[1][0] == (uint8_t)(rdlen >> 8));
+    unit_assert(nd->rr_data[1][1] == (uint8_t)(rdlen & 0xff));
+    unit_assert(memcmp(nd->rr_data[1] + len1,
+        &pqctest_full_sig_buffer[pqctest_condensed_sig_buffer_len],
+        signed_len) == 0);
+
+    /* One authentication charge per expensive operation. */
+    env->cfg->val_validation_attempts = 1;
+    vq.num_validation_attempts = 0;
+    unit_assert(pqalgo_mtl_charge_attempt(env) == 1);
+    unit_assert(pqalgo_mtl_charge_attempt(env) == 1);
+    unit_assert(pqalgo_mtl_charge_attempt(env) == 0);
+
+    env->mtl_expand_rrset = NULL;
+    env->mtl_vq = NULL;
+    env->mtl_ladders = NULL;
+    env->mtl_ladder_region = NULL;
+    sldns_buffer_free(sig_message);
+    regional_destroy(region);
+    test_setup_test_env_free(env);
+}
+
 #endif /* PQC_ALGO_MTL_ENABLED */
 
 /** test post-quantum MTL code */
@@ -693,5 +811,6 @@ void pqalgo_test(void)
     test_pqalgo_verify_rrsig_mtl_ladder();
     test_pqalgo_verify_rrsig();
     test_pqalgo_local_ladder_cache();
+    test_pqalgo_expands_condensed_rrsig();
 #endif
 }

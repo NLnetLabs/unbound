@@ -44,6 +44,7 @@
 #define VALIDATOR_VALIDATOR_H
 #include "util/module.h"
 #include "util/data/msgreply.h"
+#include "services/cache/ladder.h"
 #include "validator/val_utils.h"
 #include "validator/val_nsec3.h"
 struct val_anchors;
@@ -231,6 +232,10 @@ struct val_qstate {
 	struct comm_timer* suspend_timer;
 	/** Number of suspends */
 	int suspend_count;
+	/** Query-local authenticated MTL ladders for this validation operation */
+	struct mtl_ladder_list mtl_ladders;
+	/** True when message MTL ladder pre-scan completed for this operation */
+	int mtl_preverify_done;
 
 	/** Number of DNSKEY RRSIG validation attempts. This is the number of
 	 * cryptographic operations done for the mesh state. */

@@ -219,6 +219,34 @@ pqalgo_mtl_expected_inner_len(uint8_t algo)
             (env)->mesh->field += (val); \
     } while(0)
 
+int
+pqalgo_mtl_charge_attempt(struct module_env* env)
+{
+#ifdef PQC_ALGO_MTL_ENABLED
+    if(env != NULL && env->mtl_vq != NULL) {
+        if(env->mtl_vq->num_validation_attempts++ >
+           env->cfg->val_validation_attempts)
+            return 0;
+    }
+#else
+    (void)env;
+#endif
+    return 1;
+}
+
+static int
+pqalgo_mtl_budget_exceeded(struct module_env* env)
+{
+#ifdef PQC_ALGO_MTL_ENABLED
+    return env != NULL && env->mtl_vq != NULL &&
+        env->mtl_vq->num_validation_attempts >
+        env->cfg->val_validation_attempts;
+#else
+    (void)env;
+    return 0;
+#endif
+}
+
 /**
  * Validate the draft 07 MTL signature wire structure.
  * @param sig: the RRSIG data buffer with the signature
@@ -458,6 +486,72 @@ struct domain_name * pqalgo_get_rrsig_signers_name(sldns_buffer * rrsig) {
     return NULL;
 }
 
+#ifdef PQC_ALGO_MTL_ENABLED
+/**
+ * Expand a validated condensed MTL RRSIG in the query-region RRset copy by
+ * appending the exact authenticated signed ladder used by the proof.
+ */
+static int
+pqalgo_mtl_expand_rrsig(struct module_env* env, const uint8_t* ladder,
+    size_t ladder_len)
+{
+    struct ub_packed_rrset_key* rrset;
+    struct regional* region;
+    struct packed_rrset_data* d, *nd;
+    size_t total, oldsize, newsize, i;
+    uint8_t* p;
+    uint16_t rdlen;
+
+    if(env == NULL || ladder == NULL || ladder_len == 0 ||
+       env->mtl_ladders == NULL)
+        return 1;
+    rrset = env->mtl_expand_rrset;
+    region = env->mtl_ladder_region;
+    if(rrset == NULL || region == NULL)
+        return 1;
+    d = (struct packed_rrset_data*)rrset->entry.data;
+    if(d == NULL)
+        return 0;
+    total = d->count + d->rrsig_count;
+    if(env->mtl_expand_sig_idx < d->count ||
+       env->mtl_expand_sig_idx >= total)
+        return 0;
+    if(ladder_len > 65535 - (d->rr_len[env->mtl_expand_sig_idx] - 2))
+        return 0;
+    oldsize = packed_rrset_sizeof(d);
+    newsize = oldsize + ladder_len;
+    nd = (struct packed_rrset_data*)regional_alloc(region, newsize);
+    if(nd == NULL)
+        return 0;
+    nd->ttl_add = d->ttl_add;
+    nd->ttl = d->ttl;
+    nd->count = d->count;
+    nd->rrsig_count = d->rrsig_count;
+    nd->trust = d->trust;
+    nd->security = d->security;
+    nd->rr_len = (size_t*)((uint8_t*)nd + sizeof(*nd));
+    nd->rr_data = (uint8_t**)&nd->rr_len[total];
+    nd->rr_ttl = (time_t*)&nd->rr_data[total];
+    p = (uint8_t*)&nd->rr_ttl[total];
+    for(i = 0; i < total; i++) {
+        nd->rr_ttl[i] = d->rr_ttl[i];
+        nd->rr_len[i] = d->rr_len[i];
+        nd->rr_data[i] = p;
+        memcpy(p, d->rr_data[i], d->rr_len[i]);
+        if(i == env->mtl_expand_sig_idx) {
+            memcpy(p + d->rr_len[i], ladder, ladder_len);
+            nd->rr_len[i] += ladder_len;
+            rdlen = (uint16_t)(nd->rr_len[i] - 2);
+            p[0] = (uint8_t)(rdlen >> 8);
+            p[1] = (uint8_t)(rdlen & 0xff);
+        }
+        p += nd->rr_len[i];
+    }
+    rrset->entry.data = nd;
+    return 1;
+}
+#endif
+
 /**
  * Verify the raw mtl signature on the rrsig (e.g. condensed sig)
  * @param sig: Pointer to the signature buffer.
@@ -543,32 +637,61 @@ pqalgo_verify_rrsig_mtl_raw(unsigned char *sig, size_t siglen,
         return LDNS_STATUS_MEM_ERR;
     }
 
-    if (env->mtl_ladders != NULL &&
-        ladder_local_verify_condensed(env->mtl_ladders, &sid, signer_name,
-            key_hash, mtl_ctx, rrset_buff, auth_buffer, &candidates)) {
-        if (candidates > 0) {
-            PQALGO_STAT_ADD(env, mtl_proof_verify, candidates);
-            PQALGO_STAT_ADD(env, mtl_condensed_candidates, candidates);
+    {
+        const uint8_t* matched_data = NULL;
+        size_t matched_len = 0;
+        if (env->mtl_ladders != NULL &&
+            ladder_local_verify_condensed(env->mtl_ladders, &sid, signer_name,
+                key_hash, mtl_ctx, rrset_buff, auth_buffer, &candidates, env,
+                &matched_data, &matched_len)) {
+            if (candidates > 0) {
+                PQALGO_STAT_ADD(env, mtl_proof_verify, candidates);
+                PQALGO_STAT_ADD(env, mtl_condensed_candidates, candidates);
+            }
+            if(kind == 0 && !pqalgo_mtl_expand_rrsig(env, matched_data,
+                    matched_len)) {
+                mtllib_buffer_free(rrset_buff);
+                mtllib_buffer_free(auth_buffer);
+                mtllib_key_free(mtl_ctx);
+                free(signer_name);
+                return LDNS_STATUS_MEM_ERR;
+            }
+            mtllib_buffer_free(rrset_buff);
+            mtllib_buffer_free(auth_buffer);
+            mtllib_key_free(mtl_ctx);
+            free(signer_name);
+            return LDNS_STATUS_OK;
         }
-        mtllib_buffer_free(rrset_buff);
-        mtllib_buffer_free(auth_buffer);
-        mtllib_key_free(mtl_ctx);
-        free(signer_name);
-        return LDNS_STATUS_OK;
     }
     if (candidates > 0) {
         PQALGO_STAT_ADD(env, mtl_proof_verify, candidates);
         PQALGO_STAT_ADD(env, mtl_condensed_candidates, candidates);
     }
+    if(pqalgo_mtl_budget_exceeded(env)) {
+        mtllib_buffer_free(rrset_buff);
+        mtllib_buffer_free(auth_buffer);
+        mtllib_key_free(mtl_ctx);
+        free(signer_name);
+        return LDNS_STATUS_CRYPTO_BOGUS;
+    }
     cached = ladder_cache_verify_condensed(env->ladder_cache, &sid, hash_size,
         signer_name, key_hash, mtl_ctx, rrset_buff, auth_buffer, &matched,
-        &attempted);
+        &attempted, env);
     if (attempted > 0) {
         PQALGO_STAT_ADD(env, mtl_proof_verify, attempted);
         PQALGO_STAT_ADD(env, mtl_condensed_candidates, attempted);
     }
     if (cached == 1) {
         if (matched != NULL) {
+            if(kind == 0 && !pqalgo_mtl_expand_rrsig(env,
+                    matched->buffer_data, matched->buffer_position)) {
+                mtllib_buffer_free(matched);
+                mtllib_buffer_free(rrset_buff);
+                mtllib_buffer_free(auth_buffer);
+                mtllib_key_free(mtl_ctx);
+                free(signer_name);
+                return LDNS_STATUS_MEM_ERR;
+            }
             if (env->mtl_ladders != NULL && env->mtl_ladder_region != NULL)
                 ladder_local_add(env->mtl_ladders, env->mtl_ladder_region,
                     matched, hash_size, signer_name, key_hash);
@@ -579,6 +702,13 @@ pqalgo_verify_rrsig_mtl_raw(unsigned char *sig, size_t siglen,
         mtllib_key_free(mtl_ctx);
         free(signer_name);
         return LDNS_STATUS_OK;
+    }
+    if(pqalgo_mtl_budget_exceeded(env)) {
+        mtllib_buffer_free(rrset_buff);
+        mtllib_buffer_free(auth_buffer);
+        mtllib_key_free(mtl_ctx);
+        free(signer_name);
+        return LDNS_STATUS_CRYPTO_BOGUS;
     }
     if (cached < 0 && kind == 0) {
         PQALGO_STAT_INC(env, mtl_condensed_fail);
@@ -598,6 +728,13 @@ pqalgo_verify_rrsig_mtl_raw(unsigned char *sig, size_t siglen,
 
     /* Full signature whose tail was not already authenticated: verify the
      * embedded signed ladder and proof together. */
+    if(!pqalgo_mtl_charge_attempt(env)) {
+        mtllib_buffer_free(rrset_buff);
+        mtllib_buffer_free(auth_buffer);
+        mtllib_key_free(mtl_ctx);
+        free(signer_name);
+        return LDNS_STATUS_CRYPTO_BOGUS;
+    }
     PQALGO_STAT_INC(env, mtl_proof_verify);
     PQALGO_STAT_INC(env, mtl_ladder_inner);
     result = mtllib_verify(mtl_ctx, rrset_buff, auth_buffer, NULL, NULL);
@@ -734,6 +871,11 @@ pqalgo_verify_rrsig_mtl_ladder(unsigned char *sig, size_t siglen,
         return LDNS_STATUS_OK;
     }
 
+    if(!pqalgo_mtl_charge_attempt(env)) {
+        mtllib_buffer_free(ladder_buffer);
+        mtllib_key_free(mtl_ctx);
+        return LDNS_STATUS_CRYPTO_BOGUS;
+    }
     PQALGO_STAT_INC(env, mtl_ladder_inner);
     if(mtllib_verify_signed_ladder(mtl_ctx, ladder_buffer) != MTLLIB_OK) {
         PQALGO_STAT_INC(env, mtl_ladder_inner_fail);
@@ -938,6 +1080,7 @@ pqalgo_mtl_preverify_message(struct module_env* env, struct reply_info* rep,
     int has_condensed = 0;
     int any_mtl = 0;
     int overflow_sids = 0;
+    int budget_stop = 0;
     size_t nsids = 0;
     struct { uint8_t id[64]; size_t len; } condensed_sids[8];
     size_t attempted = 0;
@@ -1058,13 +1201,14 @@ pqalgo_mtl_preverify_message(struct module_env* env, struct reply_info* rep,
                 if(!sid_match)
                     continue;
             }
-            if(vq != NULL &&
-               vq->num_validation_attempts++ >
-               env->cfg->val_validation_attempts)
+            if(pqalgo_mtl_budget_exceeded(env)) {
+                budget_stop = 1;
                 break;
+            }
             attempted++;
             if(attempted > 16)
                 break;
+            PQALGO_STAT_INC(env, mtl_preverify_carriers);
             if(!pqalgo_dname_from_wire(rd + 20, len - 20, &signer_name))
                 continue;
             keytag = (uint16_t)(((uint16_t)rd[18] << 8) | rd[19]);
@@ -1078,13 +1222,21 @@ pqalgo_mtl_preverify_message(struct module_env* env, struct reply_info* rep,
                 kt = pqalgo_dnskey_keytag(krd + 2, klen - 2);
                 if(kt != keytag)
                     continue;
+                PQALGO_STAT_INC(env, mtl_preverify_candidates);
                 if(pqalgo_verify_rrsig_mtl_ladder(sig, siglen, krd + 6,
                         klen - 6, algo, env, &signer_name) == LDNS_STATUS_OK) {
-                    PQALGO_STAT_INC(env, mtl_preverify_carriers);
+                    break;
+                }
+                if(pqalgo_mtl_budget_exceeded(env)) {
+                    budget_stop = 1;
                     break;
                 }
             }
+            if(budget_stop)
+                break;
         }
+        if(budget_stop)
+            break;
     }
 #else
     (void)env; (void)rep; (void)key_entry; (void)region; (void)vq;

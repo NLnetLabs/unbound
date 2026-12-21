@@ -56,6 +56,7 @@
 #include "util/data/packed_rrset.h"
 
 struct config_file;
+struct module_env;
 
 // Current max supported sigtags = 16; each sigtag length = 40 octets
 #define SIGTAG_MAX_LEN (8 * (32 + 8)) 
@@ -221,7 +222,8 @@ int ladder_cache_ladder_exists(struct ladder_cache *l, MTLLIB_BUFFER *ref, size_
 int ladder_cache_verify_condensed(struct ladder_cache *l, SERIESID* sid,
 	size_t hash_size, struct domain_name *signer_name,
 	const uint8_t *key_hash, MTLLIB_CTX *ctx, MTLLIB_BUFFER *msg,
-	MTLLIB_BUFFER *sig, MTLLIB_BUFFER **matched, int *attempted);
+	MTLLIB_BUFFER *sig, MTLLIB_BUFFER **matched, int *attempted,
+	struct module_env *env);
 MTLLIB_BUFFER* ladder_cache_find_ladder(struct ladder_cache *l, SERIESID* sid,
 	size_t hash_size, struct domain_name *signer_name,
 	const uint8_t *key_hash);
@@ -265,7 +267,8 @@ int ladder_local_exists(struct mtl_ladder_list* list, MTLLIB_BUFFER* ladder_buff
 int ladder_local_verify_condensed(struct mtl_ladder_list* list, SERIESID* sid,
 	struct domain_name* signer_name, const uint8_t* key_hash,
 	MTLLIB_CTX* ctx, MTLLIB_BUFFER* msg, MTLLIB_BUFFER* sig,
-	int* candidates);
+	int* candidates, struct module_env* env,
+	const uint8_t** matched_data, size_t* matched_len);
 
 #endif
 

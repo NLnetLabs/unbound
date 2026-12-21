@@ -1341,6 +1341,10 @@ print_ext(RES* ssl, struct ub_stats_info* s, int inhibit_zero)
 		if(!ssl_printf(ssl, "mtl.preverify.carriers"SQ"%lu\n",
 			(unsigned long)s->svr.mtl_preverify_carriers)) return 0;
 	}
+	if(!inhibit_zero || s->svr.mtl_preverify_candidates) {
+		if(!ssl_printf(ssl, "mtl.preverify.candidates"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_preverify_candidates)) return 0;
+	}
 	if(!inhibit_zero || s->svr.mtl_parse_reject) {
 		if(!ssl_printf(ssl, "mtl.parse.reject"SQ"%lu\n",
 			(unsigned long)s->svr.mtl_parse_reject)) return 0;

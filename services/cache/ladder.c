@@ -59,6 +59,7 @@
 #ifdef PQC_ALGO_MTL_ENABLED
 #include <mtllib/mtl.h>
 #include <mtllib/mtllib_buffer.h>
+#include "validator/val_pqalgo.h"
 #endif
 #include <time.h>
 
@@ -440,7 +441,8 @@ ladder_cache_verify_cb(struct lruhash_entry* e, void* arg)
 int ladder_cache_verify_condensed(struct ladder_cache *l, SERIESID* sid,
 	size_t hash_size, struct domain_name *signer_name,
 	const uint8_t *key_hash, MTLLIB_CTX *ctx, MTLLIB_BUFFER *msg,
-	MTLLIB_BUFFER *sig, MTLLIB_BUFFER **matched, int *attempted)
+	MTLLIB_BUFFER *sig, MTLLIB_BUFFER **matched, int *attempted,
+	struct module_env *env)
 {
 	struct ladder_verify_args args;
 	struct lruhash *table;
@@ -467,6 +469,8 @@ int ladder_cache_verify_condensed(struct ladder_cache *l, SERIESID* sid,
 		hashlittle(signer_name->labels, signer_name->length, 0xaa));
 	lruhash_traverse(table, 0, ladder_cache_verify_cb, &args);
 	for (node = args.copies; node != NULL; node = node->next) {
+		if (!pqalgo_mtl_charge_attempt(env))
+			break;
 		tried++;
 		if (mtllib_verify(ctx, msg, sig, node->ladder, NULL) ==
 		    MTLLIB_OK) {
@@ -622,11 +626,16 @@ int ladder_local_exists(struct mtl_ladder_list* list, MTLLIB_BUFFER* ladder_buff
 int ladder_local_verify_condensed(struct mtl_ladder_list* list, SERIESID* sid,
 	struct domain_name* signer_name, const uint8_t* key_hash,
 	MTLLIB_CTX* ctx, MTLLIB_BUFFER* msg, MTLLIB_BUFFER* sig,
-	int* candidates)
+	int* candidates, struct module_env* env,
+	const uint8_t** matched_data, size_t* matched_len)
 {
 	struct mtl_ladder_entry* e;
 	int tried = 0;
 
+	if (matched_data != NULL)
+		*matched_data = NULL;
+	if (matched_len != NULL)
+		*matched_len = 0;
 	if (list == NULL || sid == NULL || signer_name == NULL ||
 	    key_hash == NULL || ctx == NULL || msg == NULL || sig == NULL)
 		return 0;
@@ -640,6 +649,8 @@ int ladder_local_verify_condensed(struct mtl_ladder_list* list, SERIESID* sid,
 		    memcmp(e->key_hash, key_hash,
 			LADDER_CACHE_KEY_HASH_LEN) != 0)
 			continue;
+		if (!pqalgo_mtl_charge_attempt(env))
+			break;
 		tried++;
 		memset(&view, 0, sizeof(view));
 		view.buffer_type = MTLLIB_EXTERNAL_BUFFER;
@@ -649,6 +660,10 @@ int ladder_local_verify_condensed(struct mtl_ladder_list* list, SERIESID* sid,
 		if (mtllib_verify(ctx, msg, sig, &view, NULL) == MTLLIB_OK) {
 			if (candidates != NULL)
 				*candidates += tried;
+			if (matched_data != NULL)
+				*matched_data = e->ladder_data;
+			if (matched_len != NULL)
+				*matched_len = e->ladder_len;
 			return 1;
 		}
 	}

@@ -511,6 +511,8 @@ static void print_extended(struct ub_stats_info* s, int inhibit_zero)
 		PR_UL("mtl.preverify.scan", s->svr.mtl_preverify_scan);
 	if(!inhibit_zero || s->svr.mtl_preverify_carriers)
 		PR_UL("mtl.preverify.carriers", s->svr.mtl_preverify_carriers);
+	if(!inhibit_zero || s->svr.mtl_preverify_candidates)
+		PR_UL("mtl.preverify.candidates", s->svr.mtl_preverify_candidates);
 	if(!inhibit_zero || s->svr.mtl_parse_reject)
 		PR_UL("mtl.parse.reject", s->svr.mtl_parse_reject);
 	PR_UL("num.query.aggressive.NOERROR", s->svr.num_neg_cache_noerror);

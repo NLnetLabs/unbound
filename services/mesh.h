@@ -188,6 +188,7 @@ struct mesh_area {
 	/** (extended stats) MTL message pre-scan counters */
 	long long mtl_preverify_scan;
 	long long mtl_preverify_carriers;
+	long long mtl_preverify_candidates;
 	/** (extended stats) malformed MTL signature rejections */
 	long long mtl_parse_reject;
 

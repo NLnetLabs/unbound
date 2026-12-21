@@ -479,57 +479,36 @@ rrset_belongs_in_reply(sldns_pkt_section s, uint16_t rrtype, uint16_t qtype,
 
 #ifdef PQC_ALGO_MTL_ENABLED
 /**
- * Check if a Sigtag handle matches the full signature
- * @param signed_ladder the signed ladder potion of the rrsig record
- * @param signed_ladder_len the length of the signed ladder potion of the rrsig record
- * @param edns the edns option record that contains the sigtags
- * @param leaf_index the leaf index of the condensed signature
- * @return 1 if handle matches the ladder, 0 otherwise
+ * Match a Sigtag record for a condensed signature leaf.
+ * @param sid: series identifier
+ * @param leaf_index: leaf index of the condensed signature
+ * @param signer_name: canonical signer name
+ * @param hash_size: hash size in bytes
+ * @param tags_ptr: client sigtags
+ * @return 1 if no matching client SigTag was found, 0 if found
  */
 static uint8_t
-mtl_add_signed_ladder(struct ladder_cache *cache, SERIESID* sid, uint64_t leaf_index, struct domain_name *signer_name, uint16_t hash_size, sigtags** tags_ptr, MTLLIB_BUFFER** ladder) {
+mtl_sigtag_matches(SERIESID* sid, uint64_t leaf_index,
+	struct domain_name *signer_name, uint16_t hash_size, sigtags** tags_ptr)
+{
     uint8_t match_found = 1;
 	sigtags *tags = *tags_ptr;
 
-    if((sid == NULL) || (signer_name == NULL) || (tags == NULL) || (hash_size == 0) || (cache == NULL) ) {
-        // Invalid configuration so no match
+    if((sid == NULL) || (signer_name == NULL) || (tags == NULL) || (hash_size == 0)) {
         return match_found;
     }
 
-	// Check if this SID signer and rung are within the range
 	for(int i=0; i<MAX_SIG_TAGS*2; i++) {
-		if((tags->records[i].sid_length != 0) && 
-			(sid->length == tags->records[i].sid_length) && 
+		if((tags->records[i].sid_length != 0) &&
+			(sid->length == tags->records[i].sid_length) &&
 			(memcmp(sid->id, tags->records[i].sid, hash_size*2) == 0) &&
-			(tags->records[i].signer.length == 0 || ( // empty-signer sigtags (i.e. recieved from query, not constructed) match any signer in cache. This may lead to mismatched condensed signatures, which the client should handle (see section "Security Considerations" in draft-hdong-dnsop-ml-dsa-mtl-dnssec-sigtag-ext-02)
-				(signer_name->length == tags->records[i].signer.length) && 
-				(memcmp(signer_name->labels, tags->records[i].signer.labels, signer_name->length) == 0))) && 
-			(tags->records[i].max_ladder_index >= leaf_index)) { // assuming all condensed sigs are updated relative to the latest ladder
-				// When is the handle ok and the client doesn't need a new signature?
-				//   1. When the SID matches, singer matches, and the max index matches
-				//     or
-				//   2. When the SID matches, signer matches, and
-				//      the max index of the handle is less than the current ladder and 
-				//      the leaf index is less than or equal to the max index of the handle
-				//      (e.g. this condensed signature falls within the cached ladder even though it reaches beyond it to a new ladder)			
+			(tags->records[i].signer.length == 0 || (
+				(signer_name->length == tags->records[i].signer.length) &&
+				(memcmp(signer_name->labels, tags->records[i].signer.labels, signer_name->length) == 0))) &&
+			(tags->records[i].max_ladder_index >= leaf_index)) {
 				match_found = 0;
 		}
 	}
-
-    // If there was no match need to return 1, but also need to 
-    // save this ladder in the edns list so that future requests are condensed (deuplicated)
-    if (match_found == 1) {
-		*ladder = ladder_cache_find_ladder(cache, sid, hash_size,
-			signer_name, NULL);
-		if(*ladder != NULL &&
-		   !ladder_buffer_covers_index(*ladder, hash_size, leaf_index)) {
-			mtllib_buffer_free(*ladder);
-			*ladder = NULL;
-		}
-		/* Do not synthesize client SigTags for a response: without a matching
-		 * client SigTag each RRSIG carries its ladder so the response remains
-		 * independently verifiable. */
-    }
     return match_found;
 }
 
@@ -568,17 +547,14 @@ packed_rrset_encode(struct ub_packed_rrset_key* key, sldns_buffer* pkt,
 	size_t* compress_count, sigtags* tags, struct ladder_cache* lcache)
 {
 	size_t i, j, owner_pos;
-#ifdef PQC_ALGO_MTL_ENABLED
-	MTLLIB_BUFFER* ladder = NULL;
-#endif
 	int r, owner_labs;
 	uint16_t owner_ptr = 0;
 	time_t adjust = 0;
 	struct packed_rrset_data* data = (struct packed_rrset_data*)
 		key->entry.data;
+	(void)lcache;
 #ifndef PQC_ALGO_MTL_ENABLED
 	(void)tags;
-	(void)lcache;
 #endif
 	
 	/* does this RR type belong in the answer? */
@@ -683,7 +659,6 @@ packed_rrset_encode(struct ub_packed_rrset_key* key, sldns_buffer* pkt,
 				sldns_buffer buf;
 				int need_ladder = 1;
 				int can_rewrite = 0;
-				MTLLIB_BUFFER* ladder = NULL;
 
 				if(dname_length == 0 ||
 				   hash_size == 0 ||
@@ -725,11 +700,11 @@ packed_rrset_encode(struct ub_packed_rrset_key* key, sldns_buffer* pkt,
 				leaf_index = sldns_read_uint64(&mtl_sig_offset[leaf_offset]);
 				sid.length = hash_size * 2;
 				memcpy(sid.id, &mtl_sig_offset[2], sid.length);
-				need_ladder = mtl_add_signed_ladder(lcache, &sid,
-					leaf_index, signer_name, hash_size, &tags, &ladder);
-				if(need_ladder && ladder == NULL) {
-					/* No authenticated ladder available for a client
-					 * without a matching SigTag: preserve the full RRSIG. */
+				need_ladder = mtl_sigtag_matches(&sid, leaf_index,
+					signer_name, hash_size, &tags);
+				if(need_ladder) {
+					/* Preserve the original full/expanded RRSIG bytes.
+					 * Never reconstruct a ladder from the cache. */
 					can_rewrite = 0;
 				} else {
 					can_rewrite = 1;
@@ -743,12 +718,8 @@ packed_rrset_encode(struct ub_packed_rrset_key* key, sldns_buffer* pkt,
 				}
 				{
 					size_t rrset_len = 20 + dname_length +
-						condensed_sig_length +
-						(need_ladder && ladder != NULL ?
-						 mtllib_buffer_in_use(ladder) : 0);
+						condensed_sig_length;
 					if(sldns_buffer_remaining(pkt) < rrset_len) {
-						if(ladder != NULL)
-							mtllib_buffer_free(ladder);
 						free(signer_name);
 						return RETVAL_TRUNC;
 					}
@@ -757,13 +728,6 @@ packed_rrset_encode(struct ub_packed_rrset_key* key, sldns_buffer* pkt,
 						20 + dname_length);
 					sldns_buffer_write(pkt, mtl_sig_offset,
 						condensed_sig_length);
-					if(need_ladder && ladder != NULL) {
-						sldns_buffer_write(pkt,
-							mtllib_buffer_data_ptr(ladder),
-							mtllib_buffer_in_use(ladder));
-						mtllib_buffer_free(ladder);
-						ladder = NULL;
-					}
 					sldns_buffer_write_u16_at(pkt,
 						rrset_len_offset, rrset_len - 2);
 				}
