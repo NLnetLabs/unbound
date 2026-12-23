@@ -1,0 +1,76 @@
+# #-- fast_reload_acl.test --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+
+PRE="../.."
+. ../common.sh
+
+echo "> unbound-control status"
+$PRE/unbound-control -c ub.conf status
+if test $? -ne 0; then
+	echo "wrong exit value."
+	exit 1
+else
+	echo "exit value: OK"
+fi
+
+echo "> adjust config to fail"
+# the edited file fails to make the apply_cfg, it passes the config parser.
+# This nsec3 iterations has a malformed string for it.
+echo 'val-nsec3-keysize-iterations: "1024"' >> inc.conf
+
+echo "> unbound-control fast_reload"
+$PRE/unbound-control -c ub.conf fast_reload 2>&1 | tee output
+if test $? -ne 0; then
+	echo "wrong exit value."
+	exit 1
+else
+	echo "exit value: OK"
+fi
+wait_logfile unbound.log "start fast reload thread" 60
+wait_logfile unbound.log "stop fast reload thread" 60
+wait_logfile unbound.log "joined with fastreload thread" 60
+
+# the fast-reload should have cancelled on bad input.
+if grep "Could not construct from the config" output; then
+	echo "OK"
+else
+	echo "output not correct, the fast-reload should have failed"
+	exit 1
+fi
+
+# After the reload
+# Make a query from an address not covered by access-control,
+# so that it uses the acl interface information.
+echo "> streamtcp from unallowed address (via proxy)"
+$PRE/streamtcp -f 127.0.0.1@$UNBOUND_PORT -p 192.0.3.2@1234 www.example.com. A IN 2>&1 | tee outfile
+if grep REFUSED outfile; then
+	echo "OK"
+else
+	echo "not OK"
+	exit 1
+fi
+
+# Check if the server is still up.
+echo "> streamtcp from allowed address"
+$PRE/streamtcp -f 127.0.0.1@$UNBOUND_PORT -p 127.0.0.1@1234 www.example.com. A IN 2>&1 | tee outfile
+if grep 10.20.30.40 outfile; then
+	echo "OK"
+else
+	echo "not OK"
+	exit 1
+fi
+
+# If a checker is used, that can reveal use after free
+if grep "Invalid read" unbound.log; then
+	echo "not OK"
+	exit 1
+fi
+if grep "heap-use-after-free" unbound.log; then
+	echo "not OK"
+	exit 1
+fi
+
+exit 0
