@@ -209,21 +209,15 @@ daemon_remote_create(struct config_file* cfg)
 		rc->ctx = NULL;
 		return rc;
 	}
-	if(options_remote_is_address(cfg) && cfg->control_use_cert) {
+	if(options_remote_has_address(cfg) && cfg->control_use_cert) {
 		if(!remote_setup_ctx(rc, cfg)) {
 			daemon_remote_delete(rc);
 			return NULL;
 		}
 		rc->use_cert = 1;
 	} else {
-		struct config_strlist* p;
 		rc->ctx = NULL;
 		rc->use_cert = 0;
-		if(!options_remote_is_address(cfg))
-		  for(p = cfg->control_ifs.first; p; p = p->next) {
-			if(p->str && p->str[0] != '/')
-				log_warn("control-interface %s is not using TLS, but plain transfer, because first control-interface in config file is a local socket (starts with a /).", p->str);
-		}
 	}
 	return rc;
 }
@@ -472,6 +466,7 @@ int remote_accept_callback(struct comm_point* c, void* arg, int err,
 	struct sockaddr_storage addr;
 	socklen_t addrlen;
 	int newfd;
+	int is_af_local;
 	struct rc_state* n;
 	if(err != NETEVENT_NOERROR) {
 		log_err("error %d on remote_accept_callback", err);
@@ -510,7 +505,8 @@ int remote_accept_callback(struct comm_point* c, void* arg, int err,
 	comm_point_start_listening(n->c, -1, REMOTE_CONTROL_TCP_TIMEOUT);
 	memcpy(&n->c->repinfo.remote_addr, &addr, addrlen);
 	n->c->repinfo.remote_addrlen = addrlen;
-	if(rc->use_cert) {
+	is_af_local = ((int)((struct sockaddr_in*)&addr)->sin_family) == AF_LOCAL;
+	if(rc->use_cert && !is_af_local) {
 		n->shake_state = rc_hs_read;
 		n->ssl = SSL_new(rc->ctx);
 		if(!n->ssl) {
@@ -3090,6 +3086,15 @@ do_status(RES* ssl, struct worker* worker)
 {
 	int i;
 	time_t uptime;
+	int needs_comma = 0;
+	int c_has_plain = worker->daemon->rc->accept_list &&
+		options_remote_has_address(worker->daemon->cfg) &&
+		!worker->daemon->rc->use_cert;
+	int c_has_tls = worker->daemon->rc->accept_list &&
+		options_remote_has_address(worker->daemon->cfg) &&
+		worker->daemon->rc->use_cert;
+	int c_has_pipe = worker->daemon->rc->accept_list &&
+		options_remote_has_pipe(worker->daemon->cfg);
 	if(!ssl_printf(ssl, "version: %s\n", PACKAGE_VERSION))
 		return;
 	if(!ssl_printf(ssl, "verbosity: %d\n", verbosity))
@@ -3107,16 +3112,30 @@ do_status(RES* ssl, struct worker* worker)
 	uptime = (time_t)time(NULL) - (time_t)worker->daemon->time_boot.tv_sec;
 	if(!ssl_printf(ssl, "uptime: " ARG_LL "d seconds\n", (long long)uptime))
 		return;
-	if(!ssl_printf(ssl, "options:%s%s%s%s\n" ,
-		(worker->daemon->reuseport?" reuseport":""),
-		(worker->daemon->rc->accept_list?" control":""),
-		(worker->daemon->rc->accept_list && worker->daemon->rc->use_cert?"(ssl)":""),
-		(worker->daemon->rc->accept_list && worker->daemon->cfg->control_ifs.first && worker->daemon->cfg->control_ifs.first->str && worker->daemon->cfg->control_ifs.first->str[0] == '/'?"(namedpipe)":"")
-		))
+	if(!ssl_printf(ssl, "options:"))
+		return;
+	if(worker->daemon->reuseport)
+		if(!ssl_printf(ssl, " reuseport"))
+			return;
+	if(!ssl_printf(ssl, " control(")) /* we ARE replying to status */
+		return;
+	if(c_has_plain) {
+		if(!ssl_printf(ssl, "%splain", needs_comma?", ":""))
+			return;
+		needs_comma = 1;
+	}
+	if(c_has_tls) {
+		if(!ssl_printf(ssl, "%stls", needs_comma?", ":""))
+			return;
+		needs_comma = 1;
+	}
+	if(c_has_pipe)
+		if(!ssl_printf(ssl, "%snamedpipe", needs_comma?", ":""))
+			return;
+	if(!ssl_printf(ssl, ")\n"))
 		return;
 	if(!ssl_printf(ssl, "unbound (pid %d) is running...\n",
-		(int)getpid()))
-		return;
+		(int)getpid())) return;
 }
 
 /** get age for the mesh state */
@@ -4437,7 +4456,7 @@ int remote_control_callback(struct comm_point* c, void* arg, int err,
 	}
 
 	/* once handshake has completed, check authentication */
-	if (!rc->use_cert) {
+	if (!s->ssl) {
 		verbose(VERB_ALGO, "unauthenticated remote control connection");
 	} else if(SSL_get_verify_result(s->ssl) == X509_V_OK) {
 #ifdef HAVE_SSL_GET1_PEER_CERTIFICATE

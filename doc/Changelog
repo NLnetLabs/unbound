@@ -4,6 +4,11 @@
 	- Unit test for CVE-2026-134912.
 	- Unit test for CVE-2026-134918.
 	- Unit test for CVE-2026-137154.
+	- Fix remote control interface code to adhere to the man page text.
+	  Namely TLS can be configured for IP remote control interfaces but
+	  not on local unix domain sockets. Thanks to Qifan Zhang (Palo Alto
+	  Networks) for the report. Thanks to Pavel Kohout (AISLE) for the
+	  report. Thanks to Ranas Mukminov for the report.
 
 16 December 2026: Yorgos
 	- Fix #1581: tls-service-key not acessible outside of chroot, by

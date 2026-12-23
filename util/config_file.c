@@ -2905,13 +2905,32 @@ void w_config_adjust_directory(struct config_file* cfg)
 }
 #endif /* UB_ON_WINDOWS */
 
-int options_remote_is_address(struct config_file* cfg)
+int options_remote_has_address(struct config_file* cfg)
 {
+	struct config_strlist* p;
 	if(!cfg->remote_control_enable) return 0;
+	/* no explicit configuration (default) is localhost addresses */
 	if(!cfg->control_ifs.first) return 1;
-	if(!cfg->control_ifs.first->str) return 1;
-	if(cfg->control_ifs.first->str[0] == 0) return 1;
-	return (cfg->control_ifs.first->str[0] != '/');
+	for(p = cfg->control_ifs.first; p; p = p->next) {
+		if(p->str && p->str[0] != '/') {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int options_remote_has_pipe(struct config_file* cfg)
+{
+	struct config_strlist* p;
+	if(!cfg->remote_control_enable) return 0;
+	/* no explicit configuration (default) is localhost addresses */
+	if(!cfg->control_ifs.first) return 0;
+	for(p = cfg->control_ifs.first; p; p = p->next) {
+		if(p->str && p->str[0] == '/') {
+			return 1;
+		}
+	}
+	return 0;
 }
 
 int

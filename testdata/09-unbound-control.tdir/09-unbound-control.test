@@ -178,6 +178,21 @@ fail_in_cache_dump () {
 	fi
 }
 
+# Convenient function to kill current Unbound and bring up one with an
+# alternate configuration.
+# $1: config file
+bring_up_alternate_configuration () {
+	conf_file=$1
+	kill_pid $UNBOUND_PID  # kill current Unbound
+	echo ""
+	cat unbound.log
+	echo ""
+	$PRE/unbound -d -c $conf_file >unbound.log 2>&1 &
+	UNBOUND_PID=$!
+	echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+	wait_unbound_up unbound.log
+}
+
 # Check if multi-threading or multi-process environment
 have_threads="no"
 if grep "define HAVE_PTHREAD 1" $PRE/config.h; then have_threads="yes"; fi
@@ -187,8 +202,10 @@ if grep "define HAVE_WINDOWS_THREADS 1" $PRE/config.h; then have_threads="yes"; 
 # start the test; keep the original conf file around
 cp ub.conf orig.conf
 
-
+#
 # START - thread configuration
+#
+
 # Do both single thread/process and multi thread/process runs.
 # The number of threads can only go up from the initial configuration between
 # reloads so starting with 1.
@@ -249,8 +266,68 @@ cat conf.spoofed_credentials >> bad.conf
 control_command -c bad.conf verbosity 2
 expect_exit_value 1
 
+#
+# START - test control-use-cert combinations with IP/local configurations
+#
+
 teststep "clean reload"
 clean_reload
+
+teststep "control: server uses TLS, client uses TLS"
+cp ub.conf client.conf
+
+teststep "control: connect via IP"
+control_command -c client.conf -s 127.0.0.1@$CONTROL_PORT status
+expect_exit_value 0
+
+teststep "control: connect via unix socket"
+control_command -c client.conf -s $CONTROL_PATH/controlpipe.$CONTROL_PID status
+expect_exit_value 0
+
+teststep "control: server uses TLS, client does NOT use TLS"
+echo "remote-control: control-use-cert: no" >> client.conf
+
+teststep "control: connect via IP"
+control_command -c client.conf -s 127.0.0.1@$CONTROL_PORT status
+expect_exit_value 1
+
+teststep "control: connect via unix socket"
+control_command -c client.conf -s $CONTROL_PATH/controlpipe.$CONTROL_PID status
+expect_exit_value 0
+
+teststep "Disable TLS for remote control"
+echo "remote-control: control-use-cert: no" >> ub.conf
+bring_up_alternate_configuration ub.conf
+
+teststep "control: server does NOT use TLS, client does NOT use TLS"
+cp ub.conf client.conf
+
+teststep "control: connect via IP"
+control_command -c client.conf -s 127.0.0.1@$CONTROL_PORT status
+expect_exit_value 0
+
+teststep "control: connect via unix socket"
+control_command -c client.conf -s $CONTROL_PATH/controlpipe.$CONTROL_PID status
+expect_exit_value 0
+
+teststep "control: server does NOT use TLS, client uses TLS"
+echo "remote-control: control-use-cert: yes" >> client.conf
+
+teststep "control: connect via IP"
+control_command -c client.conf -s 127.0.0.1@$CONTROL_PORT status
+expect_exit_value 1
+
+teststep "control: connect via unix socket"
+control_command -c client.conf -s $CONTROL_PATH/controlpipe.$CONTROL_PID status
+expect_exit_value 0
+
+teststep "restoring configuration"
+cp main.conf ub.conf
+bring_up_alternate_configuration ub.conf
+
+#
+# END - test use_cert combinations with IP/local configurations
+#
 
 # The flush negative only works if the server is either on 1 thread,
 # or there is threading enabled. Multiple processes does not work for the
@@ -367,7 +444,10 @@ expect_exit_value 0
 control_command -c ub.conf flush_zone example.net
 expect_exit_value 0
 
+#
 # START - single thread/process tests only
+#
+
 if test $num_threads -le 1; then
 
 clean_reload_and_fill_cache
@@ -393,7 +473,10 @@ else
 	echo ""
 	echo "> skip test parts that need single thread/process"
 fi
+
+#
 # END - single thread/process tests only
+#
 
 clean_reload_and_fill_cache
 
@@ -425,7 +508,10 @@ control_reload reload_keep_cache
 query www.example.com +nordflag
 fail_answer "10.20.30.40"
 
+#
 # START - have_threads tests
+#
+
 # This part of the test needs threads for combined output.
 if test "$have_threads" = "yes"; then
 
@@ -449,10 +535,16 @@ else
 	echo ""
 	echo "> skip test parts that need threads, have_threads=no"
 fi
+
+#
 # END - have_threads tests
+#
 
 done
+
+#
 # END - thread configuration
+#
 
 teststep "now stop the server"
 control_command -c ub.conf stop
@@ -480,7 +572,7 @@ if kill -0 $UNBOUND_PID; then
 else
 	echo "stopped OK"
 
-        if test -f ublocktrace.0; then
+	if test -f ublocktrace.0; then
 		if $PRE/lock-verify ublocktrace.*; then
 			echo "lock-verify test worked."
 		else

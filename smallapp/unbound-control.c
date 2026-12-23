@@ -556,7 +556,7 @@ setup_ctx(struct config_file* cfg)
 	char* s_cert=NULL, *c_key=NULL, *c_cert=NULL;
 	SSL_CTX* ctx;
 
-	if(!(options_remote_is_address(cfg) && cfg->control_use_cert))
+	if(!(options_remote_has_address(cfg) && cfg->control_use_cert))
 		return NULL;
 	s_cert = fname_after_chroot(cfg->server_cert_file, cfg, 1);
 	c_key = fname_after_chroot(cfg->control_key_file, cfg, 1);
@@ -623,7 +623,7 @@ checkconnecterr(int err, const char* svr, struct sockaddr_storage* addr,
 
 /** contact the server with TCP connect */
 static int
-contact_server(const char* svr, struct config_file* cfg, int statuscmd)
+contact_server(const char* svr, struct config_file* cfg, int statuscmd, int* is_af_local)
 {
 	struct sockaddr_storage addr;
 	socklen_t addrlen;
@@ -679,6 +679,7 @@ contact_server(const char* svr, struct config_file* cfg, int statuscmd)
 		addrfamily = AF_LOCAL;
 		useport = 0;
 		proto = 0;
+		*is_af_local = 1;
 #endif
 	} else {
 		if(!ipstrtoaddr(svr, cfg->control_port, &addr, &addrlen))
@@ -939,9 +940,9 @@ static int
 go(const char* cfgfile, char* svr, int quiet, int argc, char* argv[])
 {
 	struct config_file* cfg;
-	int fd, ret;
+	int fd, ret, is_af_local = 0;
 	SSL_CTX* ctx;
-	SSL* ssl;
+	SSL* ssl = NULL;
 
 	/* read config */
 	if(!(cfg = config_create()))
@@ -956,8 +957,10 @@ go(const char* cfgfile, char* svr, int quiet, int argc, char* argv[])
 	ctx = setup_ctx(cfg);
 
 	/* contact server */
-	fd = contact_server(svr, cfg, argc>0&&strcmp(argv[0],"status")==0);
-	ssl = setup_ssl(ctx, fd);
+	fd = contact_server(svr, cfg, argc>0&&strcmp(argv[0],"status")==0, &is_af_local);
+	if(!is_af_local) {
+		ssl = setup_ssl(ctx, fd);
+	}
 
 	/* send command */
 	ret = go_cmd(ssl, fd, quiet, argc, argv);
