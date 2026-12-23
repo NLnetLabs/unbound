@@ -1,0 +1,56 @@
+# #-- tcp_conn_limit_reload.test --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+
+
+# Set unbound to limit all IPv4 addresses to 0 connections.
+# Make sure TCP connection fails.
+# Then issue a reload.
+# This tests if the reload succeeds without failing on references to
+# deleted tcp_conn_limit information.
+
+if uname | grep MINGW >/dev/null; then
+	echo "no job control in shell on windows. end test"
+	exit 0
+fi
+
+PRE="../.."
+. ../common.sh
+get_make
+(cd $PRE; $MAKE streamtcp)
+
+# test query should fail.
+echo ""
+echo "> query www.example.com."
+$PRE/streamtcp -f 127.0.0.1@$UNBOUND_PORT www.example.com. A IN >outfile 2>&1
+if test "$?" -eq 0; then
+	echo "exit status OK"
+	cat outfile
+	echo "Not OK"
+	exit 1
+else
+	echo "exit status not OK"
+fi
+cat outfile
+
+# reload
+echo ""
+echo "> reload"
+$PRE/unbound-control -c ub.conf reload
+
+# check if server up
+echo ""
+echo "> query www.example.net"
+dig @127.0.0.1 -p $UNBOUND_PORT www.example.net. A 2>&1 | tee outfile
+if grep "10.20.30.40" outfile; then
+	echo "OK"
+else
+	# server no longer up.
+	echo "not OK"
+	exit 1
+fi
+echo "OK"
+
+exit 0
