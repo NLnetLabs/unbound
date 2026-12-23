@@ -1,6 +1,7 @@
 23 December 2026: Yorgos
 	- Unit test for CVE-2026-129515.
 	- Unit test for CVE-2026-134904.
+	- Unit test for CVE-2026-134912.
 
 16 December 2026: Yorgos
 	- Fix #1581: tls-service-key not acessible outside of chroot, by
