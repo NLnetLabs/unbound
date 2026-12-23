@@ -1,0 +1,201 @@
+; config options
+; The island of trust is at example.com
+server:
+	module-config: "iterator"
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: "no"
+	trust-anchor-signaling: no
+	minimal-responses: no
+	ede: yes
+
+stub-zone:
+	name: "."
+	stub-addr: 193.0.14.129 	# K.ROOT-SERVERS.NET.
+CONFIG_END
+
+SCENARIO_BEGIN Test with response that has an empty CNAME RRset
+
+; K.ROOT-SERVERS.NET.
+RANGE_BEGIN 0 100
+	ADDRESS 193.0.14.129 
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR NOERROR
+SECTION QUESTION
+. IN NS
+SECTION ANSWER
+. IN NS	K.ROOT-SERVERS.NET.
+SECTION ADDITIONAL
+K.ROOT-SERVERS.NET.	IN	A	193.0.14.129
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode subdomain
+ADJUST copy_id copy_query
+REPLY QR NOERROR
+SECTION QUESTION
+com. IN NS
+SECTION AUTHORITY
+com.	IN NS	a.gtld-servers.net.
+SECTION ADDITIONAL
+a.gtld-servers.net.	IN 	A	192.5.6.30
+ENTRY_END
+RANGE_END
+
+; a.gtld-servers.net.
+RANGE_BEGIN 0 100
+	ADDRESS 192.5.6.30
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR NOERROR
+SECTION QUESTION
+com. IN NS
+SECTION ANSWER
+com.    IN NS   a.gtld-servers.net.
+SECTION ADDITIONAL
+a.gtld-servers.net.     IN      A       192.5.6.30
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode subdomain
+ADJUST copy_id copy_query
+REPLY QR NOERROR
+SECTION QUESTION
+example.com. IN NS
+SECTION AUTHORITY
+example.com.	IN NS	ns.example.com.
+SECTION ADDITIONAL
+ns.example.com.		IN 	A	1.2.3.4
+ENTRY_END
+RANGE_END
+
+; ns.example.com.
+RANGE_BEGIN 0 100
+	ADDRESS 1.2.3.4
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR NOERROR
+SECTION QUESTION
+example.com. IN NS
+SECTION ANSWER
+example.com.    IN NS   ns.example.com.
+SECTION ADDITIONAL
+ns.example.com.         IN      A       1.2.3.4
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+ns.example.com. IN A
+SECTION AUTHORITY
+ns.example.com.         IN      A       1.2.3.4
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+ns.example.com. IN AAAA
+SECTION AUTHORITY
+example.com. IN SOA ns. em. 1 3600 3600 604800 3600
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+www.example.com. IN RRSIG
+SECTION ANSWER
+; malformed answer:
+HEX_ANSWER_BEGIN
+00 00 84 00		; QR AA
+00 01 00 02 00 00 00 00 ; QDCOUNT=1, ANCOUNT=2, NSCOUNT=0, ARCOUNT=0.
+; www.example.com. IN RRSIG
+03 77 77 77
+07 65 78 61 6d 70 6c 65
+03 63 6f 6d
+00
+00 2e 00 01
+; Answer section
+; www.example.com. RRSIG IN TTL(16) CNAME 0 0 0 0 0 0 . -
+c0 0c 00 2e 00 01 00 00 00 10 00 13
+0005 00000000 00000000 00000000 00000000 00
+; www.example.com. IN CNAME ..samerdata as the RRSIG..
+c0 0c 00 05 00 01 00 00 00 10 00 13
+0005 00000000 00000000 00000000 00000000 00
+HEX_ANSWER_END
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+www.example.com. IN ANY
+SECTION ANSWER
+; malformed answer:
+HEX_ANSWER_BEGIN
+00 00 84 00		; QR AA
+00 01 00 02 00 00 00 00 ; QDCOUNT=1, ANCOUNT=2, NSCOUNT=0, ARCOUNT=0.
+; www.example.com. IN RRSIG
+03 77 77 77
+07 65 78 61 6d 70 6c 65
+03 63 6f 6d
+00
+00 ff 00 01
+; Answer section
+; www.example.com. RRSIG IN TTL(16) CNAME 0 0 0 0 0 0 . -
+c0 0c 00 2e 00 01 00 00 00 10 00 13
+0005 00000000 00000000 00000000 00000000 00
+; www.example.com. IN CNAME ..samerdata as the RRSIG..
+c0 0c 00 05 00 01 00 00 00 10 00 13
+0005 00000000 00000000 00000000 00000000 00
+HEX_ANSWER_END
+ENTRY_END
+RANGE_END
+
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD DO
+SECTION QUESTION
+www.example.com. IN RRSIG
+ENTRY_END
+
+; recursion happens here.
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA DO NOERROR
+SECTION QUESTION
+www.example.com. IN RRSIG
+SECTION ANSWER
+www.example.com.        0       IN      CNAME   \# 19 00050000000000000000000000000000000000
+www.example.com.        0       IN      RRSIG   \# 19 00050000000000000000000000000000000000 ;{id = 0}
+ENTRY_END
+
+STEP 20 QUERY
+ENTRY_BEGIN
+REPLY RD DO
+SECTION QUESTION
+www.example.com. IN ANY
+ENTRY_END
+
+STEP 30 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA DO NOERROR
+SECTION QUESTION
+www.example.com. IN ANY
+SECTION ANSWER
+www.example.com.        0       IN      CNAME   \# 19 00050000000000000000000000000000000000
+www.example.com.        0       IN      RRSIG   \# 19 00050000000000000000000000000000000000 ;{id = 0}
+ENTRY_END
+
+SCENARIO_END
