@@ -2918,19 +2918,9 @@ doq_lookup_conn_stream(struct comm_reply* repinfo, struct comm_point* c,
 		return 0;
 	}
 	*stream = doq_stream_find(*conn, repinfo->doq_streamid);
-	if(!*stream) {
-		if(!c->doq_socket->current_conn) {
-			/* Not inside callbacks, we have our own lock on conn.
-			 * Release it. */
-			lock_basic_unlock(&(*conn)->lock);
-		}
-		return 0;
-	}
-	if(checkclose && (*stream)->is_closed) {
-		/* stream is closed, ignore reply or drop */
-		if(!c->doq_socket->current_conn) {
-			/* Not inside callbacks, we have our own lock on conn.
-			 * Release it. */
+	if(!*stream || (checkclose && (*stream)->is_closed)) {
+		/* Release only the lock acquired by doq_lookup_repinfo(). */
+		if(c->doq_socket->current_conn != *conn) {
 			lock_basic_unlock(&(*conn)->lock);
 		}
 		return 0;
