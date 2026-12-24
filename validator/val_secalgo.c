@@ -43,12 +43,17 @@
 #include "config.h"
 /* packed_rrset on top to define enum types (forced by c99 standard) */
 #include "util/data/packed_rrset.h"
+#include "validator/val_pqalgo.h"
 #include "validator/val_secalgo.h"
 #include "validator/val_nsec3.h"
 #include "util/log.h"
 #include "sldns/rrdef.h"
 #include "sldns/keyraw.h"
 #include "sldns/sbuffer.h"
+
+#ifdef PQC_ALGO_MTL_ENABLED
+#include <mtllib/mtl.h>
+#endif
 
 #if !defined(HAVE_SSL) && !defined(HAVE_NSS) && !defined(HAVE_NETTLE)
 #error "Need crypto library to do digital signature cryptography"
@@ -330,6 +335,10 @@ secalgo_ds_digest(int algo, unsigned char* buf, size_t len,
 int
 dnskey_algo_id_is_supported(int id)
 {
+	if(pqalgo_is_post_quantum_algorithm(id)) {
+		return 1;
+	}
+
 	switch(id) {
 	case LDNS_RSAMD5:
 		/* RFC 6725 deprecates RSAMD5 */
@@ -381,6 +390,7 @@ dnskey_algo_id_is_supported(int id)
 #else
 		return 1;
 #endif
+		break;
 #endif
 
 #ifdef USE_GOST
@@ -548,6 +558,22 @@ static int
 setup_key_digest(int algo, EVP_PKEY** evp_key, const EVP_MD** digest_type, 
 	unsigned char* key, size_t keylen)
 {
+	// Handle the PQC Algorithms Here...
+	if(pqalgo_is_mtl_mode_algorithm(algo)) {
+		// Nothing to do here as it is handled in verify_canonrrset
+		verbose(VERB_QUERY, "verify: Using PQ-MTL Algorithms %d", algo);
+		return 1;
+	}
+	if (pqalgo_is_openssl_algorithm(algo)) {
+		*evp_key = EVP_PKEY_new_raw_public_key_ex(NULL, pqalgo_get_openssl_name(algo), NULL, key, keylen);
+		if (!*evp_key) {
+			verbose(VERB_QUERY, "verify: unable to load PQC key (alg %d, len %u)", algo, (unsigned)keylen);
+			return 0;
+		}
+		*digest_type = NULL;
+		return 1;
+	}
+
 	switch(algo) {
 #if defined(USE_DSA) && defined(USE_SHA1)
 		case LDNS_DSA:
@@ -727,6 +753,7 @@ digest_error_status(const char *str)
  * @param key: public key data from DNSKEY RR.
  * @param keylen: length of keydata.
  * @param reason: bogus reason in more detail.
+ * @param env: The module environment the quere is running in. 
  * @return secure if verification succeeded, bogus on crypto failure,
  *	unchecked on format errors and alloc failures, indeterminate
  *	if digest is not supported by the crypto library (openssl3+ only).
@@ -734,7 +761,7 @@ digest_error_status(const char *str)
 enum sec_status
 verify_canonrrset(sldns_buffer* buf, int algo, unsigned char* sigblock,
 	unsigned int sigblock_len, unsigned char* key, unsigned int keylen,
-	char** reason)
+	char** reason, struct module_env* env)
 {
 	const EVP_MD *digest_type;
 	EVP_MD_CTX* ctx;
@@ -782,6 +809,11 @@ verify_canonrrset(sldns_buffer* buf, int algo, unsigned char* sigblock,
 		dofree = 1;
 	}
 #endif /* USE_ECDSA */
+
+	if(pqalgo_is_mtl_mode_algorithm(algo)) {
+		uint8_t stat = pqalgo_verify_rrsig(buf, sigblock, sigblock_len, key, keylen, algo, env);
+		return stat;
+	}
 
 	/* do the signature cryptography work */
 #ifdef HAVE_EVP_MD_CTX_NEW

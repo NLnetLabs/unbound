@@ -431,9 +431,15 @@ val_verify_rrset(struct module_env* env, struct val_env* ve,
 	}
 	log_nametypeclass(VERB_ALGO, "verify rrset", rrset->rk.dname,
 		ntohs(rrset->rk.type), ntohs(rrset->rk.rrset_class));
-	sec = dnskeyset_verify_rrset(env, ve, rrset, keys, sigalg, reason,
-		reason_bogus, section, qstate, vq, verified, reasonbuf,
-		reasonlen);
+	{
+		struct val_qstate* saved_vq = env->mtl_vq;
+		env->mtl_vq = vq;
+		sec = dnskeyset_verify_rrset(env, ve, rrset, keys, sigalg, reason,
+			reason_bogus, section, qstate, vq, verified, reasonbuf,
+			reasonlen);
+		env->mtl_vq = saved_vq;
+	}
+	d = (struct packed_rrset_data*)rrset->entry.data;
 	verbose(VERB_ALGO, "verify result: %s", sec_status_to_string(sec));
 	regional_free_all(env->scratch);
 

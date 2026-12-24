@@ -51,6 +51,7 @@
 #include "validator/val_neg.h"
 #include "validator/val_sigcrypt.h"
 #include "validator/autotrust.h"
+#include "validator/val_pqalgo.h"
 #include "services/cache/dns.h"
 #include "services/cache/rrset.h"
 #include "util/data/dname.h"
@@ -63,6 +64,14 @@
 #include "sldns/rrdef.h"
 #include "sldns/wire2str.h"
 #include "sldns/str2wire.h"
+
+#ifdef PQC_ALGO_MTL_ENABLED
+#include <mtllib/mtl.h>
+#include <mtllib/mtllib_buffer.h>
+#include <mtllib/mtllib.h>
+#endif
+
+#define MTL_MODE_EDNS_METHOD 1
 
 /** Max number of RRSIGs to validate at once, suspend query for later. */
 #define MAX_VALIDATE_AT_ONCE 8
@@ -265,7 +274,6 @@ val_init(struct module_env* env, int id)
 			"validation or remove the validator from "
 			"module-config.");
 	}
-
 	return 1;
 }
 
@@ -293,6 +301,8 @@ val_deinit(struct module_env* env, int id)
 static struct val_qstate*
 val_new_getmsg(struct module_qstate* qstate, struct val_qstate* vq)
 {
+	vq->mtl_ladders.head = NULL;
+	vq->mtl_preverify_done = 0;
 	if(!qstate->return_msg || qstate->return_rcode != LDNS_RCODE_NOERROR) {
 		/* create a message to verify */
 		verbose(VERB_ALGO, "constructing reply for validation");
@@ -692,6 +702,40 @@ prime_trust_anchor(struct module_qstate* qstate, struct val_qstate* vq,
 	return 1;
 }
 
+/** Hash the pointer list of a response subset for MTL pre-scan stage identity. */
+static uint64_t
+mtl_preverify_rrset_hash(struct reply_info* rep)
+{
+	uint64_t h = 1469598103934665603ULL;
+	size_t i;
+	if(rep == NULL || rep->rrsets == NULL)
+		return 0;
+	for(i=0; i<rep->rrset_count; i++) {
+		h ^= (uint64_t)(uintptr_t)rep->rrsets[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+/** Return true if the MTL message pre-scan state covers this exact stage. */
+static int
+mtl_preverify_stage_matches(struct val_qstate* vq, struct reply_info* rep,
+	struct key_entry_key* key_entry)
+{
+	if(!vq->mtl_preverify_done || rep == NULL)
+		return 0;
+	return vq->mtl_preverify_reply == rep &&
+		vq->mtl_preverify_key == key_entry &&
+		vq->mtl_preverify_signer == vq->signer_name &&
+		vq->mtl_preverify_signer_len == vq->signer_len &&
+		vq->mtl_preverify_skip == vq->rrset_skip &&
+		vq->mtl_preverify_an_numrrsets == rep->an_numrrsets &&
+		vq->mtl_preverify_ns_numrrsets == rep->ns_numrrsets &&
+		vq->mtl_preverify_ar_numrrsets == rep->ar_numrrsets &&
+		vq->mtl_preverify_rrset_count == rep->rrset_count &&
+		vq->mtl_preverify_rrset_hash == mtl_preverify_rrset_hash(rep);
+}
+
 /**
  * Validate if the ANSWER and AUTHORITY sections contain valid rrsets.
  * They must be validly signed with the given key.
@@ -711,14 +755,15 @@ prime_trust_anchor(struct module_qstate* qstate, struct val_qstate* vq,
  * 	the signer of the answer. The key entry isgood().
  * @param suspend: returned true if the task takes too long and needs to
  * 	suspend to continue the effort later.
+ * @param id: module id.
  * @return false if any of the rrsets in the an or ns sections of the message 
  * 	fail to verify. The message is then set to bogus.
  */
 static int
-validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
+validate_msg_signatures_impl(struct module_qstate* qstate, struct val_qstate* vq,
 	struct module_env* env, struct val_env* ve,
 	struct reply_info* chase_reply, struct key_entry_key* key_entry,
-	int* suspend)
+	int* suspend, int id)
 {
 	uint8_t* sname;
 	size_t i, slen;
@@ -733,6 +778,30 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 		/* Pick up the state, and reset it, may not be needed now. */
 		vq->msg_signatures_state = 0;
 		have_state = 1;
+	}
+
+	/* Authenticate full MTL ladders in the message before RRset validation
+	 * so condensed signatures are order-independent and independent of
+	 * global ladder cache eviction. Keep the query-local result across
+	 * validation suspension, but re-key it when the response subset,
+	 * signer or DNSKEY set changes. */
+	if(!mtl_preverify_stage_matches(vq, chase_reply, key_entry)) {
+		if(env->mtl_ladders != NULL) {
+			pqalgo_mtl_preverify_message(env, chase_reply, key_entry,
+				qstate->region, vq);
+		}
+		vq->mtl_preverify_done = 1;
+		vq->mtl_preverify_reply = chase_reply;
+		vq->mtl_preverify_key = key_entry;
+		vq->mtl_preverify_signer = vq->signer_name;
+		vq->mtl_preverify_signer_len = vq->signer_len;
+		vq->mtl_preverify_skip = vq->rrset_skip;
+		vq->mtl_preverify_an_numrrsets = chase_reply->an_numrrsets;
+		vq->mtl_preverify_ns_numrrsets = chase_reply->ns_numrrsets;
+		vq->mtl_preverify_ar_numrrsets = chase_reply->ar_numrrsets;
+		vq->mtl_preverify_rrset_count = chase_reply->rrset_count;
+		vq->mtl_preverify_rrset_hash =
+			mtl_preverify_rrset_hash(chase_reply);
 	}
 
 	/* validate the ANSWER section */
@@ -796,7 +865,8 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 			&verified, reasonbuf, sizeof(reasonbuf));
 		/* If the (answer) rrset failed to validate, then this 
 		 * message is BAD. */
-		if(sec != sec_status_secure) {
+        if (sec != sec_status_secure)
+        {
 			log_nametypeclass(VERB_QUERY, "validator: response "
 				"has failed ANSWER rrset:", s->rk.dname,
 				ntohs(s->rk.type), ntohs(s->rk.rrset_class));
@@ -841,7 +911,8 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 			&verified, reasonbuf, sizeof(reasonbuf));
 		/* If anything in the authority section fails to be secure, 
 		 * we have a bad message. */
-		if(sec != sec_status_secure) {
+        if (sec != sec_status_secure)
+        {
 			log_nametypeclass(VERB_QUERY, "validator: response "
 				"has failed AUTHORITY rrset:", s->rk.dname,
 				ntohs(s->rk.type), ntohs(s->rk.rrset_class));
@@ -901,6 +972,27 @@ validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
 	}
 
 	return 1;
+}
+
+static int
+validate_msg_signatures(struct module_qstate* qstate, struct val_qstate* vq,
+	struct module_env* env, struct val_env* ve,
+	struct reply_info* chase_reply, struct key_entry_key* key_entry,
+	int* suspend, int id)
+{
+	struct mtl_ladder_list* saved_ladders = env->mtl_ladders;
+	struct regional* saved_region = env->mtl_ladder_region;
+	struct val_qstate* saved_vq = env->mtl_vq;
+	int result;
+	env->mtl_ladders = &vq->mtl_ladders;
+	env->mtl_ladder_region = qstate->region;
+	env->mtl_vq = vq;
+	result = validate_msg_signatures_impl(qstate, vq, env, ve,
+		chase_reply, key_entry, suspend, id);
+	env->mtl_ladders = saved_ladders;
+	env->mtl_ladder_region = saved_region;
+	env->mtl_vq = saved_vq;
+	return result;
 }
 
 void
@@ -1944,6 +2036,9 @@ processInit(struct module_qstate* qstate, struct val_qstate* vq,
 	enum val_classification subtype = val_classify_response(
 		qstate->query_flags, &qstate->qinfo, &vq->qchase, 
 		vq->orig_msg->rep, vq->rrset_skip);
+	/* Advancing to another response subset, signer or key stage must
+	 * re-authenticate the message MTL ladder pre-scan. */
+	vq->mtl_preverify_done = 0;
 	if(vq->restart_count > ve->max_restart) {
 		verbose(VERB_ALGO, "restart count exceeded");
 		return val_error(qstate, id);
@@ -2367,7 +2462,7 @@ processValidate(struct module_qstate* qstate, struct val_qstate* vq,
 	/* check signatures in the message; 
 	 * answer and authority must be valid, additional is only checked. */
 	if(!validate_msg_signatures(qstate, vq, qstate->env, ve,
-		vq->chase_reply, vq->key_entry, &suspend)) {
+		vq->chase_reply, vq->key_entry, &suspend, id)) {
 		if(suspend) {
 			if(!validate_suspend_setup_timer(qstate, vq,
 				id, VAL_VALIDATE_STATE))
@@ -2576,6 +2671,7 @@ processFinished(struct module_qstate* qstate, struct val_qstate* vq,
 				/* and restart for this rrset */
 				verbose(VERB_ALGO, "validator: go to next rrset");
 				vq->chase_reply->security = sec_status_unchecked;
+				vq->mtl_preverify_done = 0;
 				vq->state = VAL_INIT_STATE;
 				return 1;
 			}
@@ -2595,6 +2691,7 @@ processFinished(struct module_qstate* qstate, struct val_qstate* vq,
 			log_query_info(VERB_ALGO, "validator: chased to",
 				&vq->qchase);
 			vq->chase_reply->security = sec_status_unchecked;
+			vq->mtl_preverify_done = 0;
 			vq->state = VAL_INIT_STATE;
 			return 1;
 		}
@@ -2761,7 +2858,7 @@ processFinished(struct module_qstate* qstate, struct val_qstate* vq,
 				log_err("out of memory caching validator results");
 			}
 		}
-	} else {
+	} else {	
 		/* for a referral, store the verified RRsets */
 		/* and this does not get prefetched, so no leeway */
 		if(!dns_cache_store(qstate->env, &vq->orig_msg->qinfo,
@@ -2984,6 +3081,7 @@ primeResponseToKE(struct ub_packed_rrset_key* dnskey_rrset,
 		log_nametypeclass(VERB_OPS, "failed to prime trust anchor -- "
 			"DNSKEY rrset is not secure", 
 			ta->name, LDNS_RR_TYPE_DNSKEY, ta->dclass);
+
 		/* NOTE: in this case, we should probably reject the trust 
 		 * anchor for longer, perhaps forever. */
 		if(qstate->env->cfg->harden_dnssec_stripped) {
@@ -3555,19 +3653,24 @@ process_dnskey_response(struct module_qstate* qstate, struct val_qstate* vq,
 	if(!key_entry_isgood(vq->key_entry)) {
 		if(key_entry_isbad(vq->key_entry)) {
 			if(val_can_restart(qstate, vq, ve)) {
-				val_blacklist(&vq->chain_blacklist, 
+				//else key failed validation because it doesn't match RRSIG
+				//then (allow to) blacklist region
+				val_blacklist(&vq->chain_blacklist,
 					qstate->region, origin, 1);
+
 				qstate->errinf = NULL;
 				vq->restart_count++;
 				vq->key_entry = old;
 				return;
 			}
+			//out of restarts, print error message for key
 			verbose(VERB_DETAIL, "Did not match a DS to a DNSKEY, "
 				"thus bogus.");
 			errinf_ede(qstate, reason, reason_bogus);
 			errinf_origin(qstate, origin);
 			errinf_dname(qstate, "for key", qinfo->qname);
 		}
+		//move on to next state, (non-)validate
 		vq->chain_blacklist = NULL;
 		vq->state = VAL_VALIDATE_STATE;
 		return;
@@ -3609,6 +3712,7 @@ process_prime_response(struct module_qstate* qstate, struct val_qstate* vq,
 	vq->num_nsec_attempts = 0;
 	if(!ta) {
 		/* trust anchor revoked, restart with less anchors */
+		vq->mtl_preverify_done = 0;
 		vq->state = VAL_INIT_STATE;
 		if(!vq->trust_anchor_name)
 			vq->state = VAL_VALIDATE_STATE; /* break a loop */
@@ -3629,6 +3733,7 @@ process_prime_response(struct module_qstate* qstate, struct val_qstate* vq,
 			/* New NSEC attempt count for next message validation. */
 			vq->num_nsec_attempts = 0;
 			/* trust anchor revoked, restart with less anchors */
+			vq->mtl_preverify_done = 0;
 			vq->state = VAL_INIT_STATE;
 			vq->trust_anchor_name = NULL;
 			return;
@@ -3642,11 +3747,13 @@ process_prime_response(struct module_qstate* qstate, struct val_qstate* vq,
 	if(vq->key_entry) {
 		if(key_entry_isbad(vq->key_entry) 
 			&& val_can_restart(qstate, vq, ve)) {
-			val_blacklist(&vq->chain_blacklist, qstate->region, 
-				origin, 1);
+				val_blacklist(&vq->chain_blacklist, qstate->region,
+					origin, 1);
+
 			qstate->errinf = NULL;
 			vq->restart_count++;
 			vq->key_entry = NULL;
+			vq->mtl_preverify_done = 0;
 			vq->state = VAL_INIT_STATE;
 			return;
 		} 
@@ -3780,4 +3887,3 @@ val_state_to_string(enum val_state state)
 	}
 	return "UNKNOWN VALIDATOR STATE";
 }
-

@@ -311,7 +311,7 @@ void dname_remove_labels(uint8_t** dname, size_t* len, int n);
  * @param dname: valid uncompressed wireformat.
  * @return number of labels like in RRSIG; '*' and '.' are not counted.
  */
-int dname_signame_label_count(uint8_t* dname);
+int dname_sigtag_label_count(uint8_t* dname);
 
 /**
  * Return true if the label is a wildcard, *.example.com.

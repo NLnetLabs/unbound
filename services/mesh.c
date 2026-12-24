@@ -65,6 +65,7 @@
 #include "respip/respip.h"
 #include "services/listen_dnsport.h"
 #include "util/timeval_func.h"
+#include "services/cache/ladder.h"
 
 #ifdef CLIENT_SUBNET
 #include "edns-subnet/subnetmod.h"
@@ -1455,7 +1456,7 @@ mesh_do_callback(struct mesh_state* m, int rcode, struct reply_info* rep,
 			!reply_info_answer_encode(&m->s.qinfo, rep, r->qid,
 			r->qflags, r->buf, 0, 1,
 			m->s.env->scratch, udp_size, &r->edns,
-			(int)(r->edns.bits & EDNS_DO), secure))
+			(int)(r->edns.bits & EDNS_DO), secure, m->s.env->cfg->enable_edns_sigtag_mtl, m->s.env->ladder_cache))
 		{
 			fptr_ok(fptr_whitelist_mesh_cb(r->cb));
 			(*r->cb)(r->cb_arg, LDNS_RCODE_SERVFAIL, r->buf,
@@ -1637,7 +1638,7 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 			!reply_info_answer_encode(&m->s.qinfo, rep, r->qid,
 			r->qflags, r_buffer, 0, 1, m->s.env->scratch,
 			udp_size, &r->edns, (int)(r->edns.bits & EDNS_DO),
-			secure))
+			secure, m->s.env->cfg->enable_edns_sigtag_mtl, m->s.env->ladder_cache))
 		{
 			if(!inplace_cb_reply_servfail_call(m->s.env, &m->s.qinfo, &m->s,
 			rep, LDNS_RCODE_SERVFAIL, &r->edns, &r->query_reply, m->s.region, &r->start_time))
@@ -2423,6 +2424,27 @@ mesh_stats_clear(struct mesh_area* mesh)
 	mesh->ans_secure = 0;
 	mesh->ans_bogus = 0;
 	mesh->val_ops = 0;
+
+	// For part of MTL cohort study.
+	memset(&mesh->val_ops_algo[0], 0, sizeof(size_t)*UB_STATS_ALGO_NUM);
+	memset(&mesh->val_time_algo_nanosec[0], 0, sizeof(long long)*UB_STATS_ALGO_NUM);
+	memset(mesh->rrsig_resp, 0, sizeof(mesh->rrsig_resp));
+	memset(mesh->rrsig_resp_mixed, 0, sizeof(mesh->rrsig_resp_mixed));
+	memset(&mesh->rrsig_alg_count[0], 0, sizeof(mesh->rrsig_alg_count));
+	memset(&mesh->rrsig_alg_bytes[0], 0, sizeof(mesh->rrsig_alg_bytes));
+	mesh->mtl_ladder_full = 0;
+	mesh->mtl_ladder_cached = 0;
+	mesh->mtl_ladder_inner = 0;
+	mesh->mtl_ladder_inner_fail = 0;
+	mesh->mtl_condensed_verify = 0;
+	mesh->mtl_condensed_candidates = 0;
+	mesh->mtl_condensed_fail = 0;
+	mesh->mtl_proof_verify = 0;
+	mesh->mtl_preverify_scan = 0;
+	mesh->mtl_preverify_carriers = 0;
+	mesh->mtl_preverify_candidates = 0;
+	mesh->mtl_parse_reject = 0;
+
 	mesh->ans_expired = 0;
 	mesh->ans_cachedb = 0;
 	memset(&mesh->ans_rcode[0], 0, sizeof(size_t)*UB_STATS_RCODE_NUM);
@@ -2432,6 +2454,126 @@ mesh_stats_clear(struct mesh_area* mesh)
 	mesh->num_queries_replyaddr_limit = 0;
 	mesh->num_queries_wait_limit = 0;
 	mesh->num_dns_error_reports = 0;
+}
+
+/** add the counts of one bin to another
+ * For part of MTL cohort study. */
+static void 
+rrsig_count_add(struct ub_rrsig_count_stats* dest, 
+	const struct ub_rrsig_count_stats* src) 
+{
+	dest->responses += src->responses;
+	dest->rrsigs += src->rrsigs;
+	dest->bytes += src->bytes;
+	dest->rrsig_bytes += src->rrsig_bytes;
+	if (src->max_bytes > dest->max_bytes) {
+		dest->max_bytes = src->max_bytes;
+	}
+	dest->tcp += src->tcp;
+}
+
+// For part of MTL cohort study.
+void
+rrsig_resp_stats_add(
+	struct ub_rrsig_count_stats dest[][UB_STATS_RRSIG_COUNT_NUM],
+	struct ub_rrsig_count_stats* dest_mixed,
+	const struct ub_rrsig_count_stats src[][UB_STATS_RRSIG_COUNT_NUM],
+	const struct ub_rrsig_count_stats* src_mixed)
+{
+	int a, c;
+	for(a=0; a<UB_STATS_ALGO_NUM; a++) {
+		for(c=0; c<UB_STATS_RRSIG_COUNT_NUM; c++) {
+			if(src[a][c].responses != 0) {
+				rrsig_count_add(&dest[a][c], &src[a][c]);
+			}
+		}
+	}
+	for(c=0; c<UB_STATS_RRSIG_COUNT_NUM; c++) {
+		if (src_mixed[c].responses != 0) {
+			rrsig_count_add(&dest_mixed[c], &src_mixed[c]);
+		}
+	}
+}
+
+/** account one RRSIG record from the parsed packet;
+ * returns the algorithm or -1 if the RR is not usable
+ * For part of MTL cohort study. */
+static int
+rrsig_stats_rr(struct mesh_area* mesh, struct rr_parse* rr, long long* rrsig_bytes)
+{
+	size_t rdlen;
+	uint8_t algo;
+	if(rr->outside_packet) {
+		return -1;
+	}
+	// ttl_data points to the TTL(4), then rdlength(2), then rdata
+	rdlen = sldns_read_uint16(rr->ttl_data+4);
+	// RRSIG rdata: type covered(2), algorithm(1), ...
+	if (rdlen < 3) {
+		return -1;
+	}
+	algo = rr->ttl_data[4+2+2];
+	mesh->rrsig_alg_count[algo]++;
+	mesh->rrsig_alg_bytes[algo] += (long long)rdlen;
+	*rrsig_bytes += (long long) rdlen;
+	return (int)algo;
+}
+
+// For part of MTL cohort study.
+void
+mesh_stats_rrsig_response(struct mesh_area* mesh, struct msg_parse* prs, 
+	struct sldns_buffer* pkt, int tcp)
+{
+	long long rrsigs = 0, rrsig_bytes = 0, bytes;
+	int algo = -1, mixed = 0, c;
+	struct rrset_parse* rrset;
+	struct rr_parse* rr;
+	struct ub_rrsig_count_stats* e;
+	for(rrset = prs->rrset_first; rrset; rrset = rrset->rrset_all_next) {
+		/** RRSIGs without the RRset they cover are kept as an RRset
+		 * of type RRSIG, otherwise in the rrsig list. */
+		if(rrset->type == LDNS_RR_TYPE_RRSIG) {
+			rr = rrset->rr_first;
+		} else {
+			rr = rrset->rrsig_first;
+		}
+		for(; rr; rr = rr->next) {
+			int a = rrsig_stats_rr(mesh, rr, &rrsig_bytes);
+			if(a == -1) {
+				continue;
+			}
+			rrsigs++;
+			if(algo == -1) {
+				algo = a;
+			} else if(a != algo) {
+				mixed = 1;
+			}
+		}
+	}
+	if(rrsigs == 0) {
+		return;
+	}
+	bytes = (long long)sldns_buffer_limit(pkt);
+	if(rrsigs >= UB_STATS_RRSIG_COUNT_NUM) {
+		c = UB_STATS_RRSIG_COUNT_NUM - 1;
+	} else {
+		c = (int)rrsigs - 1;
+	}
+	if(mixed) {
+		e = &mesh->rrsig_resp_mixed[c];
+	} else {
+		e = &mesh->rrsig_resp[algo][c];
+	}
+	e->responses++;
+	e->rrsigs += rrsigs;
+	e->bytes += bytes;
+	e->rrsig_bytes += rrsig_bytes;
+	if(bytes > e->max_bytes) {
+		e->max_bytes = bytes;
+	}
+	if(tcp) {
+		e->tcp++;
+	}
 }
 
 size_t

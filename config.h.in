@@ -960,6 +960,15 @@
 /* default pidfile location */
 #undef PIDFILE
 
+/* Define this to enable zone signing with ML-DSA signatures */
+#undef PQC_ALGO_ML_DSA
+
+/* Define this to enable mtl mode signatures */
+#undef PQC_ALGO_MTL_ENABLED
+
+/* Define this to enable zone signing with SLH-DSA-SHAKE signatures */
+#undef PQC_ALGO_SLH_DSA_SHAKE
+
 /* Define to necessary symbol if this constant uses a non-standard name on
    your system. */
 #undef PTHREAD_CREATE_JOINABLE

@@ -82,6 +82,7 @@
 #include "services/outside_network.h"
 #include "services/cache/rrset.h"
 #include "services/cache/infra.h"
+#include "services/cache/ladder.h"
 #include "services/localzone.h"
 #include "services/view.h"
 #include "services/modstack.h"
@@ -1209,6 +1210,10 @@ daemon_cleanup(struct daemon* daemon)
 	if(!daemon->reuse_cache || daemon->need_to_exit) {
 		slabhash_clear(&daemon->env->rrset_cache->table);
 		slabhash_clear(daemon->env->msg_cache);
+		// if ladder_cache exists, clear alongside RR/msg caches
+		if (daemon->env->ladder_cache){ 
+			slabhash_clear(&daemon->env->ladder_cache->table);
+		}
 	}
 	daemon->old_num = daemon->num; /* save the current num */
 	forwards_delete(daemon->env->fwds);
@@ -1276,6 +1281,7 @@ daemon_delete(struct daemon* daemon)
 	if(daemon->env) {
 		slabhash_delete(daemon->env->msg_cache);
 		rrset_cache_delete(daemon->env->rrset_cache);
+		ladder_cache_delete(daemon->env->ladder_cache);
 		infra_delete(daemon->env->infra_cache);
 		edns_known_options_delete(daemon->env);
 		edns_strings_delete(daemon->env->edns_strings);
@@ -1400,5 +1406,8 @@ void daemon_apply_cfg(struct daemon* daemon, struct config_file* cfg)
 		fatal_exit("malloc failure updating config settings");
 	if((daemon->env->infra_cache = infra_adjust(daemon->env->infra_cache,
 		cfg))==0)
+		fatal_exit("malloc failure updating config settings");
+	if((daemon->env->ladder_cache = ladder_cache_adjust(
+		daemon->env->ladder_cache, cfg)) == 0)
 		fatal_exit("malloc failure updating config settings");
 }

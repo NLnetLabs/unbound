@@ -70,6 +70,7 @@
 #include "services/listen_dnsport.h"
 #include "services/cache/rrset.h"
 #include "services/cache/infra.h"
+#include "services/cache/ladder.h"
 #include "services/mesh.h"
 #include "services/localzone.h"
 #include "services/authzone.h"
@@ -909,7 +910,7 @@ static int
 print_mem(RES* ssl, struct worker* worker, struct daemon* daemon,
 	struct ub_stats_info* s)
 {
-	size_t msg, rrset, val, iter, respip;
+	size_t msg, rrset, val, iter, respip, ladder;
 #ifdef CLIENT_SUBNET
 	size_t subnet = 0;
 #endif /* CLIENT_SUBNET */
@@ -925,6 +926,7 @@ print_mem(RES* ssl, struct worker* worker, struct daemon* daemon,
 #endif /* WITH_DYNLIBMODULE */
 	msg = slabhash_get_mem(daemon->env->msg_cache);
 	rrset = slabhash_get_mem(&daemon->env->rrset_cache->table);
+	ladder = slabhash_get_mem(&daemon->env->ladder_cache->table);
 	val = mod_get_mem(&worker->env, "validator");
 	iter = mod_get_mem(&worker->env, "iterator");
 	respip = mod_get_mem(&worker->env, "respip");
@@ -949,6 +951,8 @@ print_mem(RES* ssl, struct worker* worker, struct daemon* daemon,
 		return 0;
 	if(!print_longnum(ssl, "mem.cache.message"SQ, msg))
 		return 0;
+	if(!print_longnum(ssl, "mem.cache.ladder"SQ, ladder))
+		return 0;		
 	if(!print_longnum(ssl, "mem.mod.iterator"SQ, iter))
 		return 0;
 	if(!print_longnum(ssl, "mem.mod.validator"SQ, val))
@@ -1035,6 +1039,58 @@ print_hist(RES* ssl, struct ub_stats_info* s)
 		}
 	}
 	timehist_delete(hist);
+	return 1;
+}
+
+/** print stats of upstream responses with RRSIGs for one bin,
+ * nm is the algorithm and number of RRSIGs broken down like
+ * 8.1 (alg 8 with 1 RRISG), 13.2 (alg 13 with 2 RRSIGs), etc.
+ * Mixed responses are bucketed into one mixed category for general
+ * tracking purposes and may be expanded in future (e.g., responses
+ * with 8 and 13 or 13 and 19, etc. are mixed).
+ *
+ * Output example in stats command:
+ * upstream.rrsig.algset.<alg#>.<rrsig#>.<field>
+ * responses	responses with only <alg#> and <rrsig#>
+ * rrsigs 		only for rrsig# >= 16 to count # of RRSIGs encountered
+ * bytes		total response size (DNS message as received)
+ * rrsig_bytes	RRSIG-only size (sum of RRSIG rdata lengths)
+ * max_bytes	largest response during measurement window (based on bytes)
+ * tcp 			responses that arrived over TCP (including TLS)
+ * 
+ * where <alg#> is a single number or mixed
+ * where <rrsig#> is 1-15 or 16plus
+ *
+ * For part of MTL cohort study.
+ */
+static int
+print_rrsig_count(RES* ssl, const char* nm, 
+	struct ub_rrsig_count_stats* e, int print_rrsigs)
+{
+	if (!ssl_printf(ssl, "upstream.rrsig.algset.%s.responses"SQ"%lu\n", 
+		nm, (unsigned long)e->responses)) {
+		return 0;
+	}
+	if (print_rrsigs && !ssl_printf(ssl, "upstream.rrsig.algset.%s.rrsigs"SQ"%lu\n", 
+		nm, (unsigned long)e->rrsigs)) {
+		return 0;
+	}
+	if (!ssl_printf(ssl, "upstream.rrsig.algset.%s.bytes"SQ"%lu\n", 
+		nm, (unsigned long)e->bytes)) {
+		return 0;
+	}	
+	if (!ssl_printf(ssl, "upstream.rrsig.algset.%s.rrsig_bytes"SQ"%lu\n", 
+		nm, (unsigned long)e->rrsig_bytes)) {
+		return 0;
+	}	
+	if (!ssl_printf(ssl, "upstream.rrsig.algset.%s.max_bytes"SQ"%lu\n", 
+		nm, (unsigned long)e->max_bytes)) {
+		return 0;
+	}	
+	if (!ssl_printf(ssl, "upstream.rrsig.algset.%s.tcp"SQ"%lu\n", 
+		nm, (unsigned long)e->tcp)) {
+		return 0;
+	}	
 	return 1;
 }
 
@@ -1174,6 +1230,121 @@ print_ext(RES* ssl, struct ub_stats_info* s, int inhibit_zero)
 		(unsigned long)s->svr.rrset_bogus)) return 0;
 	if(!ssl_printf(ssl, "num.valops"SQ"%lu\n",
 		(unsigned long)s->svr.val_ops)) return 0;
+	/* Successful validation operations and verification time
+	 * per DNSSEC algorithm to evaluate impact of algorithm.
+	 * For part of MTL cohort study.
+	 */
+	for(i=0; i<UB_STATS_ALGO_NUM; i++) {
+		if (inhibit_zero && s->svr.val_ops_algo[i] == 0) {
+			continue;
+		}
+		// number of times the alg id was verified successfully
+		if (!ssl_printf(ssl, "num.valops.alg.%d"SQ"%lu\n", i, 
+			(unsigned long)s->svr.val_ops_algo[i])) {
+			return 0;
+		}
+		// time in nanoseconds with zero padding in output
+		// e.g.,     412345ns == 0.000412325
+		// e.g., 2500000123ns == 2.000000123
+		if (!ssl_printf(ssl, "time.valops.alg.%d"SQ ARG_LL "d.%9.9d\n", i, 
+			s->svr.val_time_algo_nanosec[i]/1000000000LL,
+			(int)(s->svr.val_time_algo_nanosec[i]%1000000000LL))) {
+			return 0;
+		}
+	}
+	/** 
+	 * Upstream responses with RRSIGs.
+	 * For part of MTL cohort study.
+	 */
+	for(i=0; i<=UB_STATS_ALGO_NUM; i++) {
+		struct ub_rrsig_count_stats* bins = (i < UB_STATS_ALGO_NUM ? 
+			s->svr.rrsig_resp[i] : s->svr.rrsig_resp_mixed);
+		char algnm[16], binnm[64];
+		int c;
+		if (i<UB_STATS_ALGO_NUM) {
+			snprintf(algnm, sizeof(algnm), "%d", i);
+		} else {
+			// upstream was a mix of alg#s
+			snprintf(algnm, sizeof(algnm), "mixed");
+		}
+		for(c=0; c<UB_STATS_RRSIG_COUNT_NUM; c++) {
+			int last = (c == UB_STATS_RRSIG_COUNT_NUM-1);
+			if(bins[c].responses == 0) {
+				continue;
+			}
+			if(last){
+				// more than tracked number of RRSIGs
+				snprintf(binnm, sizeof(binnm), "%s.%dplus", algnm, c+1);
+			} else {
+				snprintf(binnm, sizeof(binnm), "%s.%d", algnm, c+1);
+			}
+			if(!print_rrsig_count(ssl, binnm, &bins[c], last)) {
+				return 0;
+			}
+		}
+	}
+	for(i=0; i<UB_STATS_ALGO_NUM; i++) {
+		if(inhibit_zero && s->svr.rrsig_alg_count[i] == 0) {
+			continue;
+		}
+		if(!ssl_printf(ssl, "upstream.rrsig.alg.%d.rrsigs"SQ"%lu\n", 
+			i, (unsigned long)s->svr.rrsig_alg_count[i])) {
+			return 0;
+		}
+		if(!ssl_printf(ssl, "upstream.rrsig.alg.%d.rrsig_bytes"SQ"%lu\n", 
+			i, (unsigned long)s->svr.rrsig_alg_bytes[i])) {
+			return 0;
+		}			
+	}
+
+	if(!inhibit_zero || s->svr.mtl_ladder_full) {
+		if(!ssl_printf(ssl, "mtl.ladder.full"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_ladder_full)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_ladder_cached) {
+		if(!ssl_printf(ssl, "mtl.ladder.cached"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_ladder_cached)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_ladder_inner) {
+		if(!ssl_printf(ssl, "mtl.ladder.inner"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_ladder_inner)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_ladder_inner_fail) {
+		if(!ssl_printf(ssl, "mtl.ladder.inner_fail"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_ladder_inner_fail)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_condensed_verify) {
+		if(!ssl_printf(ssl, "mtl.condensed.verify"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_condensed_verify)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_condensed_candidates) {
+		if(!ssl_printf(ssl, "mtl.condensed.candidates"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_condensed_candidates)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_condensed_fail) {
+		if(!ssl_printf(ssl, "mtl.condensed.fail"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_condensed_fail)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_proof_verify) {
+		if(!ssl_printf(ssl, "mtl.proof.verify"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_proof_verify)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_preverify_scan) {
+		if(!ssl_printf(ssl, "mtl.preverify.scan"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_preverify_scan)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_preverify_carriers) {
+		if(!ssl_printf(ssl, "mtl.preverify.carriers"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_preverify_carriers)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_preverify_candidates) {
+		if(!ssl_printf(ssl, "mtl.preverify.candidates"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_preverify_candidates)) return 0;
+	}
+	if(!inhibit_zero || s->svr.mtl_parse_reject) {
+		if(!ssl_printf(ssl, "mtl.parse.reject"SQ"%lu\n",
+			(unsigned long)s->svr.mtl_parse_reject)) return 0;
+	}
 	if(!ssl_printf(ssl, "num.query.aggressive.NOERROR"SQ"%lu\n",
 		(unsigned long)s->svr.num_neg_cache_noerror)) return 0;
 	if(!ssl_printf(ssl, "num.query.aggressive.NXDOMAIN"SQ"%lu\n",
@@ -2525,6 +2696,18 @@ bogus_del_kcache(struct lruhash_entry* e, void* arg)
 		d->ttl = inf->expired;
 		inf->num_keys++;
 	}
+}
+
+/** remove all entries from MTL ladder cache */
+static void
+do_flush_ladder(RES* ssl, struct worker* worker)
+{
+	if (!worker->env.ladder_cache) {
+		(void)ssl_printf(ssl, "error: no ladder cache\n");
+		return;
+	}
+	slabhash_clear(&worker->env.ladder_cache->table);
+	send_ok(ssl);
 }
 
 /** remove all bogus rrsets, msgs and keys from cache */
@@ -4298,6 +4481,8 @@ execute_cmd(struct daemon_remote* rc, struct rc_state* s, RES* ssl, char* cmd,
 		do_set_option(ssl, worker, skipwhite(p+10));
 	} else if(cmdcmp(p, "get_option", 10)) {
 		do_get_option(ssl, worker, skipwhite(p+10));
+	} else if(cmdcmp(p, "flush_ladder", 12)) {
+		do_flush_ladder(ssl, worker);
 	} else if(cmdcmp(p, "flush_bogus", 11)) {
 		do_flush_bogus(ssl, worker, skipwhite(p+11));
 	} else if(cmdcmp(p, "flush_negative", 14)) {
