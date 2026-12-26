@@ -132,6 +132,11 @@ struct dns64_env {
      * Tree of names for which AAAA is ignored. always synthesize from A.
      */
     rbtree_type ignore_aaaa;
+
+    /**
+     * Tree of names excluded from ignore_aaaa.
+     */
+    rbtree_type ignore_aaaa_exclude;
 };
 
 
@@ -325,12 +330,13 @@ synthesize_aaaa(const uint8_t prefix_addr[], size_t prefix_addr_len,
 
 /**
  * insert ignore_aaaa element into the tree
- * @param dns64_env: module env.
+ * @param tree: tree to insert the domain name into.
  * @param str: string with domain name.
+ * @param label: configuration option name.
  * @return false on failure.
  */
 static int
-dns64_insert_ignore_aaaa(struct dns64_env* dns64_env, char* str)
+dns64_insert_ignore_aaaa(rbtree_type* tree, char* str, const char* label)
 {
 	/* parse and insert element */
 	struct name_tree_node* node;
@@ -342,12 +348,12 @@ dns64_insert_ignore_aaaa(struct dns64_env* dns64_env, char* str)
 	node->name = sldns_str2wire_dname(str, &node->len);
 	if(!node->name) {
 		free(node);
-		log_err("cannot parse dns64-ignore-aaaa: %s", str);
+		log_err("cannot parse %s: %s", label, str);
 		return 0;
 	}
 	node->labs = dname_count_labels(node->name);
 	node->dclass = LDNS_RR_CLASS_IN;
-	if(!name_tree_insert(&dns64_env->ignore_aaaa, node,
+	if(!name_tree_insert(tree, node,
 		node->name, node->len, node->labs, node->dclass)) {
 		/* ignore duplicate element */
 		free(node->name);
@@ -388,11 +394,21 @@ dns64_apply_cfg(struct dns64_env* dns64_env, struct config_file* cfg)
                 dns64_prefix);
         return 0;
     }
+
     for(s = cfg->dns64_ignore_aaaa; s; s = s->next) {
-	    if(!dns64_insert_ignore_aaaa(dns64_env, s->str))
+	    if(!dns64_insert_ignore_aaaa(&dns64_env->ignore_aaaa,
+			s->str, "dns64-ignore-aaaa"))
 		    return 0;
     }
     name_tree_init_parents(&dns64_env->ignore_aaaa);
+
+    for(s = cfg->dns64_ignore_aaaa_exclude; s; s = s->next) {
+	    if(!dns64_insert_ignore_aaaa(&dns64_env->ignore_aaaa_exclude,
+			s->str, "dns64-ignore-aaaa-exclude"))
+		    return 0;
+    }
+    name_tree_init_parents(&dns64_env->ignore_aaaa_exclude);
+
     return 1;
 }
 
@@ -413,6 +429,7 @@ dns64_init(struct module_env* env, int id)
     }
     env->modinfo[id] = (void*)dns64_env;
     name_tree_init(&dns64_env->ignore_aaaa);
+	name_tree_init(&dns64_env->ignore_aaaa_exclude);
     if (!dns64_apply_cfg(dns64_env, env->cfg)) {
         log_err("dns64: could not apply configuration settings.");
         return 0;
@@ -446,6 +463,8 @@ dns64_deinit(struct module_env* env, int id)
     if(dns64_env) {
 	    traverse_postorder(&dns64_env->ignore_aaaa, free_ignore_aaaa_node,
 	    	NULL);
+	    traverse_postorder(&dns64_env->ignore_aaaa_exclude,
+		    free_ignore_aaaa_node, NULL);
     }
     free(env->modinfo[id]);
     env->modinfo[id] = NULL;
@@ -571,7 +590,14 @@ dns64_always_synth_for_qname(struct module_qstate* qstate, int id)
 	struct name_tree_node* node = name_tree_lookup(&dns64_env->ignore_aaaa,
 		qstate->qinfo.qname, qstate->qinfo.qname_len, labs,
 		qstate->qinfo.qclass);
-	return (node != NULL);
+
+	if(!node)
+		return 0;
+
+	node = name_tree_lookup(&dns64_env->ignore_aaaa_exclude,
+		qstate->qinfo.qname, qstate->qinfo.qname_len, labs,
+		qstate->qinfo.qclass);
+	return (node == NULL);
 }
 
 /**
