@@ -244,7 +244,7 @@ static int handle_select(struct event_base* base, struct timeval* wait)
                 wait = NULL;
 	if(wait)
 		timeout = wait->tv_sec*1000 + wait->tv_usec/1000;
-	if(base->tcp_stickies) {
+	if(base->tcp_stickies || base->tcp_reinvigorated) {
 		wait = &nultm;
 		nultm.tv_sec = 0;
 		nultm.tv_usec = 0;
@@ -298,7 +298,7 @@ static int handle_select(struct event_base* base, struct timeval* wait)
                return -1;
 
 	/* callbacks */
-	if(base->tcp_stickies)
+	if(base->tcp_stickies || base->tcp_reinvigorated)
 		startidx = 0; /* process all events, some are sticky */
 	for(i=startidx; i<numwait; i++)
 		eventlist[i]->just_checked = 1;
