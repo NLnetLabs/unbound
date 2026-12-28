@@ -6623,10 +6623,12 @@ auth_xfer_transfer_tcp_callback(struct comm_point* c, void* arg, int err,
 
 	/* if we want to read more messages, setup the commpoint to read
 	 * a DNS packet, and the timeout */
-	lock_basic_unlock(&xfr->lock);
 	c->tcp_is_reading = 1;
 	sldns_buffer_clear(c->buffer);
-	comm_point_start_listening(c, -1, AUTH_TRANSFER_TIMEOUT);
+	if(!comm_point_start_listening(c, -1, AUTH_TRANSFER_TIMEOUT)) {
+		goto failed;
+	}
+	lock_basic_unlock(&xfr->lock);
 	return 0;
 }
 
@@ -6716,10 +6718,12 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 
 	/* if we want to read more messages, setup the commpoint to read
 	 * a DNS packet, and the timeout */
-	lock_basic_unlock(&xfr->lock);
 	c->tcp_is_reading = 1;
 	sldns_buffer_clear(c->buffer);
-	comm_point_start_listening(c, -1, AUTH_TRANSFER_TIMEOUT);
+	if(!comm_point_start_listening(c, -1, AUTH_TRANSFER_TIMEOUT)) {
+		goto failed;
+	}
+	lock_basic_unlock(&xfr->lock);
 	return 0;
 }
 

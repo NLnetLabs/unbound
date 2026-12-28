@@ -1324,7 +1324,7 @@ static void
 reuse_tcp_setup_timeout(struct pending_tcp* pend_tcp, int tcp_reuse_timeout)
 {
 	log_reuse_tcp(VERB_CLIENT, "reuse_tcp_setup_timeout", &pend_tcp->reuse);
-	comm_point_start_listening(pend_tcp->c, -1, tcp_reuse_timeout);
+	(void)comm_point_start_listening(pend_tcp->c, -1, tcp_reuse_timeout);
 }
 
 /** set timeout on tcp fd and setup read event to catch incoming dns msgs */
@@ -1336,7 +1336,7 @@ reuse_tcp_setup_read_and_timeout(struct pending_tcp* pend_tcp, int tcp_reuse_tim
 	pend_tcp->c->tcp_is_reading = 1;
 	pend_tcp->c->tcp_byte_count = 0;
 	comm_point_stop_listening(pend_tcp->c);
-	comm_point_start_listening(pend_tcp->c, -1, tcp_reuse_timeout);
+	(void)comm_point_start_listening(pend_tcp->c, -1, tcp_reuse_timeout);
 }
 
 int 
@@ -2306,7 +2306,7 @@ select_ifport(struct outside_network* outnet, struct pending* pend,
 			pend->pc->pif = pif;
 			pend->pc->index = pif->inuse;
 			pend->pc->num_outstanding = 0;
-			comm_point_start_listening(pend->pc->cp, fd, -1);
+			(void)comm_point_start_listening(pend->pc->cp, fd, -1);
 
 			/* grab port in interface */
 			pif->out[pif->inuse] = pend->pc;
@@ -3932,7 +3932,10 @@ outnet_comm_point_for_tcp(struct outside_network* outnet,
 	}
 
 	/* set timeout on TCP connection */
-	comm_point_start_listening(cp, fd, timeout);
+	if(!comm_point_start_listening(cp, fd, timeout)) {
+		comm_point_delete(cp);
+		return NULL;
+	}
 	/* copy scratch buffer to cp->buffer */
 	sldns_buffer_copy(cp->buffer, query);
 	return cp;
@@ -4014,7 +4017,10 @@ outnet_comm_point_for_http(struct outside_network* outnet,
 	}
 
 	/* set timeout on TCP connection */
-	comm_point_start_listening(cp, fd, timeout);
+	if(!comm_point_start_listening(cp, fd, timeout)) {
+		comm_point_delete(cp);
+		return NULL;
+	}
 
 	/* setup http request in cp->buffer */
 	if(!setup_http_request(cp->buffer, host, path, cfg, etag)) {

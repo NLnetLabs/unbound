@@ -455,7 +455,7 @@ void daemon_remote_start_accept(struct daemon_remote* rc)
 {
 	struct listen_list* p;
 	for(p=rc->accept_list; p; p=p->next) {
-		comm_point_start_listening(p->com, -1, -1);
+		(void)comm_point_start_listening(p->com, -1, -1);
 	}
 }
 
@@ -502,7 +502,7 @@ int remote_accept_callback(struct comm_point* c, void* arg, int err,
 	log_addr(VERB_QUERY, "new control connection from", &addr, addrlen);
 	n->c->do_not_close = 0;
 	comm_point_stop_listening(n->c);
-	comm_point_start_listening(n->c, -1, REMOTE_CONTROL_TCP_TIMEOUT);
+	(void)comm_point_start_listening(n->c, -1, REMOTE_CONTROL_TCP_TIMEOUT);
 	memcpy(&n->c->repinfo.remote_addr, &addr, addrlen);
 	n->c->repinfo.remote_addrlen = addrlen;
 	is_af_local = ((int)((struct sockaddr_in*)&addr)->sin_family) == AF_LOCAL;

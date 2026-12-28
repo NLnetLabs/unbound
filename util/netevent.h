@@ -767,16 +767,32 @@ void comm_point_stop_listening(struct comm_point* c);
  * @param newfd: new fd, or -1 to leave fd be.
  * @param msec: timeout in milliseconds, or -1 for no (change to the) timeout.
  *	So seconds*1000.
+ * @return if the event_add fails, which is useful to monitor for for newly
+ *	accepted sockets, since the additional watch item can be too much.
+ *	It returns false if the event_add fails.
+ *	The number of listening sockets it set by admin settings, and should
+ *	be sufficient at the start of the program for the config that is used.
+ *	So mostly, the return value is guaranteed to be true. For newly
+ *	added TCP sockets, it is useful to check to make sure that the config
+ *	does not use too many tcp sockets.
  */
-void comm_point_start_listening(struct comm_point* c, int newfd, int msec);
+int comm_point_start_listening(struct comm_point* c, int newfd, int msec);
 
 /**
  * Stop listening and start listening again for reading or writing.
  * @param c: commpoint
  * @param rd: if true, listens for reading.
  * @param wr: if true, listens for writing.
+ * @return if the event_add fails, which is useful to monitor for for newly
+ *	accepted sockets, since the additional watch item can be too much.
+ *	It returns false if the event_add fails.
+ *	The number of listening sockets it set by admin settings, and should
+ *	be sufficient at the start of the program for the config that is used.
+ *	So mostly, the return value is guaranteed to be true. For newly
+ *	added TCP sockets, it is useful to check to make sure that the config
+ *	does not use too many tcp sockets.
  */
-void comm_point_listen_for_rw(struct comm_point* c, int rd, int wr);
+int comm_point_listen_for_rw(struct comm_point* c, int rd, int wr);
 
 /**
  * For TCP handlers that use c->tcp_timeout_msec, this routine adjusts

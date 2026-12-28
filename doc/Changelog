@@ -6,6 +6,9 @@
 	  loop (Unbound 1.26.3).
 	- Merge #1570 from guidoiaquinti: Drop duplicate RRSIGs that
 	  come before their rrset (qtype RRSIG/ANY).
+	- Fix #1567: TCP handler leaked when event_add fails in
+	  comm_point_start_listening; repeated failures stop TCP
+	  service until restart.
 
 23 December 2026: Yorgos
 	- Unit test for CVE-2026-129515.

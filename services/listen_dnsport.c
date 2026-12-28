@@ -2162,7 +2162,7 @@ void listen_start_accept(struct listen_dnsport* listen)
 	for(p=listen->cps; p; p=p->next) {
 		if(p->com->type == comm_tcp_accept &&
 			p->com->tcp_free != NULL) {
-			comm_point_start_listening(p->com, -1, -1);
+			(void)comm_point_start_listening(p->com, -1, -1);
 		}
 	}
 }
@@ -2284,12 +2284,12 @@ tcp_req_info_setup_listen(struct tcp_req_info* req)
 	if(wr) {
 		req->cp->tcp_is_reading = 0;
 		comm_point_stop_listening(req->cp);
-		comm_point_start_listening(req->cp, -1,
+		(void)comm_point_start_listening(req->cp, -1,
 			adjusted_tcp_timeout(req->cp));
 	} else if(rd) {
 		req->cp->tcp_is_reading = 1;
 		comm_point_stop_listening(req->cp);
-		comm_point_start_listening(req->cp, -1,
+		(void)comm_point_start_listening(req->cp, -1,
 			adjusted_tcp_timeout(req->cp));
 		/* and also read it (from SSL stack buffers), so
 		 * no event read event is expected since the remainder of
@@ -2297,9 +2297,9 @@ tcp_req_info_setup_listen(struct tcp_req_info* req)
 		req->read_again = 1;
 	} else {
 		comm_point_stop_listening(req->cp);
-		comm_point_start_listening(req->cp, -1,
+		(void)comm_point_start_listening(req->cp, -1,
 			adjusted_tcp_timeout(req->cp));
-		comm_point_listen_for_rw(req->cp, 0, 0);
+		(void)comm_point_listen_for_rw(req->cp, 0, 0);
 	}
 }
 
@@ -2398,7 +2398,7 @@ tcp_req_info_handle_readdone(struct tcp_req_info* req)
 	send_it:
 		c->tcp_is_reading = 0;
 		comm_point_stop_listening(c);
-		comm_point_start_listening(c, -1, adjusted_tcp_timeout(c));
+		(void)comm_point_start_listening(c, -1, adjusted_tcp_timeout(c));
 		return;
 	}
 	req->in_worker_handle = 0;
@@ -2515,7 +2515,7 @@ tcp_req_info_send_reply(struct tcp_req_info* req)
 			sldns_buffer_limit(req->spool_buffer));
 		/* switch to listen to write events */
 		comm_point_stop_listening(req->cp);
-		comm_point_start_listening(req->cp, -1,
+		(void)comm_point_start_listening(req->cp, -1,
 			adjusted_tcp_timeout(req->cp));
 		return;
 	}
