@@ -9,6 +9,8 @@
 	- Fix #1567: TCP handler leaked when event_add fails in
 	  comm_point_start_listening; repeated failures stop TCP
 	  service until restart.
+	- Merge #1594 from guidoiaquinti: Escape '$' and '"' in
+	  printed domain names.
 
 23 December 2026: Yorgos
 	- Unit test for CVE-2026-129515.
