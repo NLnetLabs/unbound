@@ -170,8 +170,12 @@ example.      86400   IN  ZONEMD  2018031900 241 1 ( e1846540e33a9e41 89792d18d5
 uri.arpa.       3600    IN      ZONEMD  2018100702 1 1 ( 1291b78ddf7669b1a39d014d87626b709b55774c5d7d58fa dc556439889a10eaf6f11d615900a4f996bd46279514e473 )
 ; from draft-ietf-dnsop-dns-zone-digest-12#section-A.5
 root-servers.net.     3600000 IN  ZONEMD  2018091100 1 1 ( f1ca0ccd91bd5573d9f431c00ee0101b2545c97602be0a97 8a3b11dbfc1c776d5b3e86ae3d973d6b5349ba7f04340f79 )
+; '$' is escaped, at the start of a zone file line it is a directive.
+\$x.example.	3600	IN	A	192.0.2.66
 ; from ldns issue #121, 0.10m was parsed as 0.01m.
 foo.	12345	IN	LOC	12 45 52.333 N 105 40 33.452 W -24m 0.1m 0.1m 0.1m
+; '"' in a name is escaped, otherwise it starts a quoted string.
+q\"x.example.	3600	IN	URI	1 1 "http://a;b"
 ; from ldns issue #147, fix #148, tab between quoted strings.
 foo	12345	IN	HINFO	"hohum"	"weirdo"
 0.0.3.6.1.0.0.0.f.f.f.f.f.f.3.3.1.e.1.0.0.0.0.0.0.0.0.0.a.5.0.0.0.8.5.0.0.0.7.4.NSAP.INT.	IN	NSAP-PTR	foo.bar.com.

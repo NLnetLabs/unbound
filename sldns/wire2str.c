@@ -835,7 +835,8 @@ int sldns_wire2str_rdata_unknown_scan(uint8_t** d, size_t* dlen, char** s,
 /** print and escape one character for a domain dname */
 static int dname_char_print(char** s, size_t* slen, uint8_t c)
 {
-	if(c == '.' || c == ';' || c == '(' || c == ')' || c == '\\')
+	if(c == '.' || c == ';' || c == '(' || c == ')' || c == '\\' ||
+		c == '$' || c == '"')
 		return sldns_str_print(s, slen, "\\%c", c);
 	else if(!(isascii((unsigned char)c) && isgraph((unsigned char)c)))
 		return sldns_str_print(s, slen, "\\%03u", (unsigned)c);
