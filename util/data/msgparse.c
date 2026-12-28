@@ -743,7 +743,10 @@ sig_is_double(sldns_buffer* pkt, struct rrset_parse* rrset, uint8_t* ttldata)
 	}
 	sldns_buffer_set_position(pkt, pos);
 
-	sig = rrset->rrsig_first;
+	/* an RRSIG rrset holds its sigs in the rr list */
+	if(rrset->type == LDNS_RR_TYPE_RRSIG)
+		sig = rrset->rr_first;
+	else	sig = rrset->rrsig_first;
 	while(sig) {
 		/* check if rdatalen is same */
 		memmove(&siglen, sig->ttl_data+4, sizeof(siglen));

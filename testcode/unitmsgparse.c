@@ -495,6 +495,71 @@ testfromdrillfile(sldns_buffer* pkt, struct alloc_cache* alloc,
 	fclose(in);
 }
 
+/** parse the packet, return the RRSIG count of the rrset of that type */
+static int
+parsed_rrsig_count(sldns_buffer* pkt, struct alloc_cache* alloc,
+	const char* hex, uint16_t type)
+{
+	struct query_info qi;
+	struct reply_info* rep = NULL;
+	struct regional* region = regional_create();
+	struct edns_data edns;
+	int count = -1;
+	size_t i;
+
+	hex_to_buf(pkt, hex);
+	unit_assert(reply_info_parse(pkt, alloc, &qi, &rep, region,
+		&edns) == 0);
+	for(i=0; i<rep->rrset_count; i++) {
+		struct packed_rrset_data* d = (struct packed_rrset_data*)
+			rep->rrsets[i]->entry.data;
+		if(ntohs(rep->rrsets[i]->rk.type) != type)
+			continue;
+		if(type == LDNS_RR_TYPE_RRSIG)
+			count = (int)d->count;
+		else	count = (int)d->rrsig_count;
+	}
+	query_info_clear(&qi);
+	reply_info_parsedelete(rep, alloc);
+	regional_destroy(region);
+	return count;
+}
+
+/** example.com qtype RRSIG query header, with ANCOUNT */
+#define DUPSIG_QUERY(ancount) \
+	"00 01 81 80 00 01 00 " ancount " 00 00 00 00 " \
+	"07 65 78 61 6d 70 6c 65 03 63 6f 6d 00 00 2e 00 01 "
+/** example.com RRSIG over the covered type, same rdata every time */
+#define DUPSIG_RRSIG(covered) \
+	"c0 0c 00 2e 00 01 00 00 0e 10 00 23 " covered " 08 02 " \
+	"00 00 0e 10 5f 00 00 00 5e 00 00 00 12 34 " \
+	"07 65 78 61 6d 70 6c 65 03 63 6f 6d 00 de ad be ef "
+/** example.com A 192.0.2.1 */
+#define DUPSIG_A "c0 0c 00 01 00 01 00 00 0e 10 00 04 c0 00 02 01 "
+
+/** duplicate RRSIGs are removed, whether before or after their rrset */
+static void
+rrsig_dedup_test(sldns_buffer* pkt, struct alloc_cache* alloc)
+{
+	/* after the rrset */
+	unit_assert(parsed_rrsig_count(pkt, alloc, DUPSIG_QUERY("03")
+		DUPSIG_A DUPSIG_RRSIG("00 01") DUPSIG_RRSIG("00 01"),
+		LDNS_RR_TYPE_A) == 1);
+	/* before the rrset */
+	unit_assert(parsed_rrsig_count(pkt, alloc, DUPSIG_QUERY("03")
+		DUPSIG_RRSIG("00 01") DUPSIG_RRSIG("00 01") DUPSIG_A,
+		LDNS_RR_TYPE_A) == 1);
+	/* before the rrset, split off from an RRSIG over MX */
+	unit_assert(parsed_rrsig_count(pkt, alloc, DUPSIG_QUERY("04")
+		DUPSIG_RRSIG("00 01") DUPSIG_RRSIG("00 01")
+		DUPSIG_RRSIG("00 0f") DUPSIG_A,
+		LDNS_RR_TYPE_A) == 1);
+	/* no data rrset */
+	unit_assert(parsed_rrsig_count(pkt, alloc, DUPSIG_QUERY("02")
+		DUPSIG_RRSIG("00 01") DUPSIG_RRSIG("00 01"),
+		LDNS_RR_TYPE_RRSIG) == 1);
+}
+
 #define xstr(s) str(s)
 #define str(s) #s
 
@@ -517,6 +582,7 @@ void msgparse_test(void)
 
 	unit_show_feature("message parse");
 	simpletest(pkt, &alloc, out);
+	rrsig_dedup_test(pkt, &alloc);
 	/* plain hex dumps, like pcat */
 	testfromfile(pkt, &alloc, out, SRCDIRSTR "/testdata/test_packets.1");
 	testfromfile(pkt, &alloc, out, SRCDIRSTR "/testdata/test_packets.2");
