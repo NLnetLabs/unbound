@@ -610,8 +610,9 @@ sldns_b32_pton_base(const char* src, size_t src_sz, uint8_t* dst, size_t dst_sz,
 		}
 		dst += (i + 1) / 2;
 
-		if (check_padding) {
-			/* Check remaining padding characters */
+		if (check_padding && ch != '\0') {
+			/* Check remaining padding characters, if there are any,
+			 * RFC 5155 3.3 has none. */
 			if (ch != '=')
 				return -1;
 

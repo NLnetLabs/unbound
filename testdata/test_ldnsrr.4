@@ -53,6 +53,9 @@ all.rr.org.		IN	NSEC		host.example.com. A MX RRSIG NSEC
 all.rr.org.		IN	DNSKEY		256 3 5 ( AQPSKmynfzW4kyBv015MUG2DeIQ3 Cbl+BBZH4b/0PY1kxkmvHjcZc8no kfzj31GajIQKY+5CptLr3buXA10h WqTkF7H6RfoRqXQeogmMHfpftf6z Mv1LyBUgia7za6ZEzOJBOztyvhjL 742iU/TpPSEDhm2SNKLijfUppn1U aNvv4w== )
 all.rr.org.		IN	DHCID		( AAIBY2/AuCccgoJbsaxcQc9TUapptP69l OjxfNuVAA2kjEA= )
 ee19kl3631qol646kjjrh6lh96pduqii.all.rr.org.	IN	NSEC3	1 0 5 6467b16f6f36ba4d  13k9b8dv58kcn28us3fc0lqa60jeadp0 A RRSIG
+; NSEC3 with a 32 byte hash, without (RFC 5155 3.3) and with padding.
+h.example.	3600	IN	NSEC3	1 0 0 - 000g40o40k30e209185go38e1s8124gj2gahc5oo34d1m70t3ofg A
+h.example.	3600	IN	NSEC3	1 0 0 - 000g40o40k30e209185go38e1s8124gj2gahc5oo34d1m70t3ofg==== A
 all.rr.org.		IN	NSEC3PARAM	1 0 5 6467b16f6f36ba4d
 ; 52-54
 all.rr.org.		IN	HIP		( 2 200100107B1A74DF365639CC39F1D578 AwEAAbdxyhNuSutc5EMzxTs9LBPCIkOFH8cIvM4p9+LrV4e19WzK00+CI6zBCQTdtWsuxKbWIy87UOoJTwkUs7lBu+Upr1gsNrut79ryra+bSRGQb1slImA8YVJyuIDsj7kwzG7jnERNqnWxZ48AWkskmdHaVDP4BcelrTI3rMXdXF5D rvs.example.com. )
