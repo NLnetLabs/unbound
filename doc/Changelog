@@ -4,6 +4,8 @@
 	- Fix #1591 from DrMefistofel: Windows: delayed writes on
 	  reused DNS-over-TLS connections in Winsock event
 	  loop (Unbound 1.26.3).
+	- Merge #1570 from guidoiaquinti: Drop duplicate RRSIGs that
+	  come before their rrset (qtype RRSIG/ANY).
 
 23 December 2026: Yorgos
 	- Unit test for CVE-2026-129515.
