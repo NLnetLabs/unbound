@@ -77,7 +77,7 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_DO_IP4 VAR_DO_IP6 VAR_DO_NAT64 VAR_PREFER_IP6 VAR_DO_UDP VAR_DO_TCP
 %token VAR_TCP_MSS VAR_OUTGOING_TCP_MSS VAR_TCP_IDLE_TIMEOUT
 %token VAR_EDNS_TCP_KEEPALIVE VAR_EDNS_TCP_KEEPALIVE_TIMEOUT
-%token VAR_SOCK_QUEUE_TIMEOUT
+%token VAR_SOCK_QUEUE_TIMEOUT VAR_LADDER_CACHE_SLABS VAR_LADDER_CACHE_SIZE
 %token VAR_CHROOT VAR_USERNAME VAR_DIRECTORY VAR_LOGFILE VAR_PIDFILE
 %token VAR_MSG_CACHE_SIZE VAR_MSG_CACHE_SLABS VAR_NUM_QUERIES_PER_THREAD
 %token VAR_RRSET_CACHE_SIZE VAR_RRSET_CACHE_SLABS VAR_OUTGOING_NUM_TCP
@@ -214,6 +214,7 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_ALLOW_PROXY
 %token VAR_PROXY_PROTOCOL_PORT VAR_STATISTICS_INHIBIT_ZERO
 %token VAR_HARDEN_UNKNOWN_ADDITIONAL VAR_DISABLE_EDNS_DO VAR_CACHEDB_NO_STORE
+%token VAR_ENABLE_EDNS_SIGTAG_MTL
 %token VAR_LOG_DESTADDR VAR_CACHEDB_CHECK_WHEN_SERVE_EXPIRED
 %token VAR_COOKIE_SECRET_FILE VAR_ITER_SCRUB_NS VAR_ITER_SCRUB_CNAME
 %token VAR_ITER_SCRUB_RRSIG
@@ -255,7 +256,7 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_prefer_ip6 | server_do_udp | server_do_tcp |
 	server_tcp_mss | server_outgoing_tcp_mss | server_tcp_idle_timeout |
 	server_tcp_keepalive | server_tcp_keepalive_timeout |
-	server_sock_queue_timeout |
+	server_sock_queue_timeout | server_ladder_cache_slabs | server_ladder_cache_size |
 	server_interface | server_chroot | server_username |
 	server_directory | server_logfile | server_pidfile |
 	server_msg_cache_size | server_msg_cache_slabs |
@@ -361,7 +362,7 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_interface_automatic_ports | server_ede |
 	server_dns_error_reporting | server_allow_proxy |
 	server_proxy_protocol_port | server_statistics_inhibit_zero |
-	server_harden_unknown_additional | server_disable_edns_do |
+	server_harden_unknown_additional | server_disable_edns_do | server_enable_edns_sigtag_mtl |
 	server_log_destaddr | server_cookie_secret_file |
 	server_iter_scrub_ns | server_iter_scrub_cname | server_max_global_quota |
 	server_val_validation_attempts |
@@ -1782,6 +1783,27 @@ server_rrset_cache_slabs: VAR_RRSET_CACHE_SLABS STRING_ARG
 		free($2);
 	}
 	;
+server_ladder_cache_size: VAR_LADDER_CACHE_SIZE STRING_ARG
+	{
+		OUTYY(("P(server_ladder_cache_size:%s)\n", $2));
+		if(!cfg_parse_memsize($2, &cfg_parser->cfg->ladder_cache_size))
+			yyerror("memory size expected");
+		free($2);
+	}
+	;
+server_ladder_cache_slabs: VAR_LADDER_CACHE_SLABS STRING_ARG
+	{
+		OUTYY(("P(server_ladder_cache_slabs:%s)\n", $2));
+		if(atoi($2) == 0) {
+			yyerror("number expected");
+		} else {
+			cfg_parser->cfg->ladder_cache_slabs = atoi($2);
+			if(!is_pow2(cfg_parser->cfg->ladder_cache_slabs))
+				yyerror("must be a power of 2");
+		}
+		free($2);
+	}
+	;	
 server_infra_host_ttl: VAR_INFRA_HOST_TTL STRING_ARG
 	{
 		OUTYY(("P(server_infra_host_ttl:%s)\n", $2));
@@ -2223,6 +2245,15 @@ server_disable_edns_do: VAR_DISABLE_EDNS_DO STRING_ARG
 		free($2);
 	}
 	;
+server_enable_edns_sigtag_mtl: VAR_ENABLE_EDNS_SIGTAG_MTL STRING_ARG
+	{
+		OUTYY(("P(server_enable_edns_sigtag_mtl:%s)\n", $2));
+		if(strcmp($2, "yes") != 0 && strcmp($2, "no") != 0)
+			yyerror("expected yes or no.");
+		else cfg_parser->cfg->enable_edns_sigtag_mtl = (strcmp($2, "yes")==0);
+		free($2);
+	}
+	;	
 server_serve_expired: VAR_SERVE_EXPIRED STRING_ARG
 	{
 		OUTYY(("P(server_serve_expired:%s)\n", $2));

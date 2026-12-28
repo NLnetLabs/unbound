@@ -69,6 +69,8 @@
 #include "sldns/str2wire.h"
 #include "sldns/parseutil.h"
 #include "sldns/sbuffer.h"
+#include "services/cache/ladder.h"
+#include "services/mesh.h"
 
 /* number of packets */
 int MAX_GLOBAL_QUOTA = 200;
@@ -3093,6 +3095,72 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 			iq->dnssec_lame_query?" but lame_query anyway": "");
 	}
 
+#ifdef PQC_ALGO_MTL_ENABLED
+	// Add SigTag EDNS Option
+	if(qstate->env->cfg->enable_edns_sigtag_mtl == 1) {
+		struct edns_option* opt = NULL;	
+		// Retries come back here, drop the option of the previous query to add latest next
+		edns_opt_list_remove(&qstate->edns_opts_back_out, LDNS_EDNS_MTL_SIGTAG);
+		opt = (struct edns_option*)regional_alloc(qstate->region, sizeof(*opt));
+			if(!opt)
+				return 1;
+
+		opt->next = qstate->edns_opts_back_out;
+		qstate->edns_opts_back_out = opt;
+		opt->opt_code = LDNS_EDNS_MTL_SIGTAG;
+
+		// Read SigTag from cache
+		opt->opt_data = regional_alloc(qstate->region, SIGTAG_MAX_LEN); 
+		MTLLIB_BUFFER *sigtag = NULL;
+		mtllib_buffer_initialize(&sigtag, SIGTAG_MAX_LEN, opt->opt_data);
+		sigtag->buffer_position = 0;
+
+		/** The sign is the zone that is queried (iq->dp), or a zone below it
+		 * on the same server. Try the names from the zone down to the qname
+		 * that is sent, at most SIGTAG_MAX_NAMES since a lookup is a scan.
+		 */
+
+		struct domain_name signer_name;
+
+		int below = dname_count_labels(iq->qinfo_out.qname) - dname_count_labels(iq->dp->name);
+		for(int n = 0; n <= below && n < SIGTAG_MAX_NAMES; n++) {
+			uint8_t* name = iq->qinfo_out.qname;
+			size_t name_len = iq->qinfo_out.qname_len;
+			dname_remove_labels(&name, &name_len, below - n);
+			signer_name.length = name_len;
+			memcpy(signer_name.labels, name, name_len);
+			query_dname_tolower(signer_name.labels);
+			if (ladder_cache_build_sigtag(qstate->env->ladder_cache, 16, &signer_name, sigtag) != 0) {
+				mtllib_buffer_free(sigtag);
+				log_err("Unable to generate SigTag");
+				return 1;
+			}
+		}
+
+#ifdef UNBOUND_DEBUG
+		fprintf(stderr, " UNBOUND - SNAME Requesting Names with SigTag Support %s:%d (sname size: %d) sigtag:(", __FUNCTION__, __LINE__, mtllib_buffer_in_use(sigtag));
+		uint8_t* buffer_ptr = mtllib_buffer_data_ptr(sigtag);
+		for(int i=0; i<mtllib_buffer_in_use(sigtag); i++) {
+			fprintf(stderr, "%02x", buffer_ptr[i] & 0xff);
+		}
+		fprintf(stderr, ")  signer_name:{ ");
+		for(int i=0; i<signer_name.length; i++) {
+			fprintf(stderr, "%c", signer_name.labels[i]);
+		}
+		fprintf(stderr, "} qname:{ ");
+		for(int i=0; i<qstate->qinfo.qname_len; i++) {
+			fprintf(stderr, "%c", qstate->qinfo.qname[i]);
+		}
+		fprintf(stderr, "}\n");
+		fflush(stderr);			
+#endif
+
+		opt->opt_len = mtllib_buffer_in_use(sigtag);
+		mtllib_buffer_free(sigtag);
+	}
+	
+#endif /* PQC_ALGO_MTL_ENABLED */
+
 	fptr_ok(fptr_whitelist_modenv_send_query(qstate->env->send_query));
 	outq = (*qstate->env->send_query)(&iq->qinfo_out,
 		iq->chase_flags | (iq->chase_to_rd?BIT_RD:0),
@@ -4474,6 +4542,11 @@ process_response(struct module_qstate* qstate, struct iter_qstate* iq,
 		verbose(VERB_ALGO, "parse error on reply packet");
 		iq->parse_failures++;
 		goto handle_it;
+	}
+	// For part of MTL cohort study.
+	if(qstate->env->mesh) {
+		mesh_stats_rrsig_response(qstate->env->mesh, prs, pkt, 
+			qstate->reply->c->type != comm_udp);
 	}
 	/* edns is not examined, but removed from message to help cache */
 	if(parse_extract_edns_from_response_msg(prs, &edns, qstate->env->scratch) !=

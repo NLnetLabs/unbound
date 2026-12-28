@@ -383,7 +383,9 @@ int tube_read_msg(struct tube* tube, uint8_t** buf, uint32_t* len,
 		}
 		d += r;
 	}
-	if (*len >= 65536*2) {
+	/* Update from *2 to *16 to handle larger cohort related stats.
+	 * For part of MTL cohort study.*/
+	if (*len >= 65536*16) {
 		log_err("tube msg length %u is too big", (unsigned)*len);
 		(void)fd_set_nonblock(fd);
 		return 0;

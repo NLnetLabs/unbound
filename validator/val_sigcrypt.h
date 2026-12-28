@@ -320,6 +320,7 @@ enum sec_status dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
  * @param reason_bogus: EDE (RFC8914) code paired with the reason of failure.
  * @param section: section of packet where this rrset comes from.
  * @param qstate: qstate with region.
+ * @param env: The module environment the quere is running in.
  * @return secure if this key signs this signature. unchecked on error or 
  *	bogus if it did not validate.
  */
@@ -329,7 +330,8 @@ enum sec_status dnskey_verify_rrset_sig(struct regional* region,
         size_t dnskey_idx, size_t sig_idx,
         struct rbtree_type** sortree, int* buf_canon,
         char** reason, sldns_ede_code *reason_bogus,
-        sldns_pkt_section section, struct module_qstate* qstate);
+        sldns_pkt_section section, struct module_qstate* qstate,
+		struct module_env* env);
 
 /**
  * canonical compare for two tree entries

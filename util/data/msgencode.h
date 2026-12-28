@@ -42,6 +42,8 @@
 
 #ifndef UTIL_DATA_MSGENCODE_H
 #define UTIL_DATA_MSGENCODE_H
+#include "services/cache/ladder.h"
+
 struct sldns_buffer;
 struct query_info;
 struct reply_info;
@@ -64,12 +66,14 @@ struct edns_data;
  *	or if edns_present = 0, it is not included.
  * @param dnssec: if 0 DNSSEC records are omitted from the answer.
  * @param secure: if 1, the AD bit is set in the reply.
+ * @param use_sigtags: if true, read query sigtags and indicate support in response
+ * @param lcache: Pointer to the ladder cache struct
  * @return: 0 on error (server failure).
  */
 int reply_info_answer_encode(struct query_info* qinf, struct reply_info* rep,
 	uint16_t id, uint16_t qflags, struct sldns_buffer* dest, time_t timenow,
 	int cached, struct regional* region, uint16_t udpsize,
-	struct edns_data* edns, int dnssec, int secure);
+	struct edns_data* edns, int dnssec, int secure, int use_sigtags, struct ladder_cache* lcache);
 
 /**
  * Regenerate the wireformat from the stored msg reply.
@@ -84,15 +88,20 @@ int reply_info_answer_encode(struct query_info* qinf, struct reply_info* rep,
  * @param timenow: time now, to adjust ttl values.
  * @param region: to store temporary data in.
  * @param udpsize: size of the answer, 512, from EDNS, or 64k for TCP.
+ * @param edns: EDNS data included in the answer, NULL for none.
+ *	or if edns_present = 0, it is not included.
  * @param dnssec: if 0 DNSSEC records are omitted from the answer.
  * @param minimise: if true, the answer is a minimal response, with
+ * @param use_sigtags: if true, read query sigtags and indicate support in response
+ * @param lcache: Pointer to the ladder cache struct
  *   authority and additional removed if possible.
  * @return: nonzero is success, or 
  *	0 on error: malloc failure (no log_err has been done).
  */
 int reply_info_encode(struct query_info* qinfo, struct reply_info* rep, 
 	uint16_t id, uint16_t flags, struct sldns_buffer* buffer, time_t timenow, 
-	struct regional* region, uint16_t udpsize, int dnssec, int minimise);
+	struct regional* region, uint16_t udpsize, struct edns_data* edns,
+	int dnssec, int minimise, int use_sigtags, struct ladder_cache* lcache);
 
 /**
  * Encode query packet. Assumes the buffer is large enough.

@@ -155,6 +155,7 @@ usage(void)
 	printf("  				from rr and dnssec caches\n");
 	printf("  flush_bogus [+c]		flush all bogus data\n");
 	printf("  flush_negative [+c]		flush all negative data\n");
+	printf("  flush_ladder		flush the MTL ladder cache\n");
 	printf("  flush_stats 			flush statistics, make zero\n");
 	printf("  flush_requestlist 		drop queries that are worked on\n");
 	printf("  dump_requestlist		show what is worked on by first thread\n");
@@ -215,6 +216,7 @@ usage(void)
 #define PR_UL_NM(str, var) printf("%s."str SQ"%lu\n", nm, (unsigned long)(var));
 #define PR_UL(str, var) printf(str SQ"%lu\n", (unsigned long)(var));
 #define PR_UL_SUB(str, nm, var) printf(str".%s"SQ"%lu\n", nm, (unsigned long)(var));
+#define PR_UL_SUB2(str, num, sub, var) printf(str".%d.%s"SQ"%lu\n", (int)(num), sub, (unsigned long)(var));
 #define PR_TIMEVAL(str, var) printf(str SQ ARG_LL "d.%6.6d\n", \
 	(long long)var.tv_sec, (int)var.tv_usec);
 #define PR_STATSTIME(str, var) printf(str SQ ARG_LL "d.%6.6d\n", \
@@ -341,6 +343,30 @@ static void print_hist(struct ub_stats_info* s)
 	timehist_delete(hist);
 }
 
+/**
+ * print stats of upstream responses with RRSIGs for one bin,
+ * * nm is the algorithm and number of RRSIGs, like 8.2 or mixed.2
+ * For part of MTL cohort study. */
+static void
+print_rrsig_count(const char* nm, struct ub_rrsig_count_stats* e, 
+	int print_rrsigs)
+{
+	printf("upstream.rrsig.algset.%s.responses"SQ"%lu\n", nm, 
+		(unsigned long)e->responses);
+	if (print_rrsigs) {
+		printf("upstream.rrsig.algset.%s.rrsigs"SQ"%lu\n", nm, 
+			(unsigned long)e->rrsigs);		
+	}
+	printf("upstream.rrsig.algset.%s.bytes"SQ"%lu\n", nm, 
+		(unsigned long)e->bytes);
+	printf("upstream.rrsig.algset.%s.rrsig_bytes"SQ"%lu\n", nm, 
+		(unsigned long)e->rrsig_bytes);		
+	printf("upstream.rrsig.algset.%s.max_bytes"SQ"%lu\n", nm, 
+		(unsigned long)e->max_bytes);
+	printf("upstream.rrsig.algset.%s.tcp"SQ"%lu\n", nm, 
+		(unsigned long)e->tcp);		
+}
+
 /** print extended */
 static void print_extended(struct ub_stats_info* s, int inhibit_zero)
 {
@@ -419,6 +445,76 @@ static void print_extended(struct ub_stats_info* s, int inhibit_zero)
 	PR_UL("num.answer.bogus", s->svr.ans_bogus);
 	PR_UL("num.rrset.bogus", s->svr.rrset_bogus);
 	PR_UL("num.valops", s->svr.val_ops);
+	
+	// For part of MTL cohort study.
+	for(i=0; i<UB_STATS_ALGO_NUM; i++) {
+		if (inhibit_zero && s->svr.val_ops_algo[i] == 0) {
+			continue;
+		}
+		printf("num.valops.alg.%d"SQ"%lu\n", i, 
+			(unsigned long)s->svr.val_ops_algo[i]);
+		printf("time.valops.alg.%d"SQ ARG_LL "d.%9.9d\n", i,
+			s->svr.val_time_algo_nanosec[i]/1000000000LL,
+			(int)(s->svr.val_time_algo_nanosec[i]%1000000000LL));
+	}
+	/* upstream response with RRSIGs, per algorithm and then the responses
+	 * with mixed algorithms, binned by number of RRSIGs */
+	for(i=0; i<=UB_STATS_ALGO_NUM; i++) {
+		struct ub_rrsig_count_stats* bins = (i < UB_STATS_ALGO_NUM ?
+			s->svr.rrsig_resp[i] : s->svr.rrsig_resp_mixed);
+		char algnm[16], nm[64];
+		int c;
+		if(i<UB_STATS_ALGO_NUM) {
+			snprintf(algnm, sizeof(algnm), "%d", i);
+		} else {
+			snprintf(algnm, sizeof(algnm), "mixed");
+		}
+		for(c=0; c<UB_STATS_RRSIG_COUNT_NUM; c++) {
+			int last = (c == UB_STATS_RRSIG_COUNT_NUM-1);
+			if(bins[c].responses == 0) {
+				continue;
+			}
+			if(last) {
+				snprintf(nm, sizeof(nm), "%s.%dplus", algnm, c+1);
+			} else {
+				snprintf(nm, sizeof(nm), "%s.%d", algnm, c+1);
+			}
+			print_rrsig_count(nm, &bins[c], last);
+		}
+	}
+	for(i=0; i<UB_STATS_ALGO_NUM; i++) {
+		if (inhibit_zero && s->svr.rrsig_alg_count[i] == 0) {
+			continue;
+		}
+		PR_UL_SUB2("upstream.rrsig.alg", i, "rrsigs", s->svr.rrsig_alg_count[i]);
+		PR_UL_SUB2("upstream.rrsig.alg", i, "rrsig_bytes", 
+			s->svr.rrsig_alg_bytes[i]);
+	}
+
+	if(!inhibit_zero || s->svr.mtl_ladder_full)
+		PR_UL("mtl.ladder.full", s->svr.mtl_ladder_full);
+	if(!inhibit_zero || s->svr.mtl_ladder_cached)
+		PR_UL("mtl.ladder.cached", s->svr.mtl_ladder_cached);
+	if(!inhibit_zero || s->svr.mtl_ladder_inner)
+		PR_UL("mtl.ladder.inner", s->svr.mtl_ladder_inner);
+	if(!inhibit_zero || s->svr.mtl_ladder_inner_fail)
+		PR_UL("mtl.ladder.inner_fail", s->svr.mtl_ladder_inner_fail);
+	if(!inhibit_zero || s->svr.mtl_condensed_verify)
+		PR_UL("mtl.condensed.verify", s->svr.mtl_condensed_verify);
+	if(!inhibit_zero || s->svr.mtl_condensed_candidates)
+		PR_UL("mtl.condensed.candidates", s->svr.mtl_condensed_candidates);
+	if(!inhibit_zero || s->svr.mtl_condensed_fail)
+		PR_UL("mtl.condensed.fail", s->svr.mtl_condensed_fail);
+	if(!inhibit_zero || s->svr.mtl_proof_verify)
+		PR_UL("mtl.proof.verify", s->svr.mtl_proof_verify);
+	if(!inhibit_zero || s->svr.mtl_preverify_scan)
+		PR_UL("mtl.preverify.scan", s->svr.mtl_preverify_scan);
+	if(!inhibit_zero || s->svr.mtl_preverify_carriers)
+		PR_UL("mtl.preverify.carriers", s->svr.mtl_preverify_carriers);
+	if(!inhibit_zero || s->svr.mtl_preverify_candidates)
+		PR_UL("mtl.preverify.candidates", s->svr.mtl_preverify_candidates);
+	if(!inhibit_zero || s->svr.mtl_parse_reject)
+		PR_UL("mtl.parse.reject", s->svr.mtl_parse_reject);
 	PR_UL("num.query.aggressive.NOERROR", s->svr.num_neg_cache_noerror);
 	PR_UL("num.query.aggressive.NXDOMAIN", s->svr.num_neg_cache_nxdomain);
 	/* threat detection */

@@ -88,5 +88,9 @@ void tcpreuse_test(void);
 void doq_test(void);
 /** unit test for infra cache functions */
 void infra_test(void);
+/** unit test for post-quantum DNSSEC */
+void pqalgo_test(void);
+/** unit test for MLT ladder cache */
+void ladder_cache_test(void);
 
 #endif /* TESTCODE_UNITMAIN_H */

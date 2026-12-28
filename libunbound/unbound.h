@@ -688,6 +688,38 @@ struct ub_shm_stat_info {
 #define UB_STATS_BUCKET_NUM 40
 /** number of RPZ actions */
 #define UB_STATS_RPZ_ACTION_NUM 10
+/** 
+ * Number of DNSSEC algs stored for in array.
+ * For part of MTL cohort study.
+ */
+#define UB_STATS_ALGO_NUM 256
+/**
+ * Number of bins for number of RRSIGs in a response.
+ * Bin n-1 is for responses with n RRSIGs while the last bin is for
+ * responses with UB_STATS_RRSIG_COUNT_NUM or more RRSIGs
+ * For part of MTL cohort study.
+ */
+#define UB_STATS_RRSIG_COUNT_NUM 16
+
+/**
+ * Statistics for upstream responses that contain RRSIGs, for one bin.
+ * For part of MTL cohort study.
+ */
+struct ub_rrsig_count_stats {
+	/** number of responses */
+	long long responses;
+	/** number of RRSIG records in the responses 
+	(only used for >= UB_STATS_RRSIG_COUNT_NUM) */
+	long long rrsigs;
+	/** total size of response, in bytes of DNS message */
+	long long bytes;
+	/** total size of RRSIG rdata in responses, in bytes */
+	long long rrsig_bytes;
+	/** largest response size from bytes, in bytes */
+	long long max_bytes;
+	/** number of responses received over TCP */
+	long long tcp;
+};
 
 /** per worker statistics. */
 struct ub_server_stats {
@@ -861,6 +893,47 @@ struct ub_server_stats {
 	long long num_dns_error_reports;
 	/** number of dnstap messages dropped due to congestion */
 	long long num_dnstap_congestion_drop;
+
+	// For part of MTL cohort study.
+	/** upstream responses where all RRSIGs have the same algorithm,
+	 * per algorithm, binned by number of RRSIGs */
+	struct ub_rrsig_count_stats rrsig_resp[UB_STATS_ALGO_NUM][UB_STATS_RRSIG_COUNT_NUM];
+	/** upstream responses with RRSIGs of more than one algorithm, binned
+	 * by number of RRSIGs */
+	struct ub_rrsig_count_stats rrsig_resp_mixed[UB_STATS_RRSIG_COUNT_NUM];
+	/** number of RRSIG records in upstream responses, per algorithm */
+	long long rrsig_alg_count[UB_STATS_ALGO_NUM];
+	/** size of RRSIG rdata in upstream responses, per algorithm */
+	long long rrsig_alg_bytes[UB_STATS_ALGO_NUM];
+	/** number of validation operations (RRSIG verifications) that succeeded,
+	 * per DNSSEC algorithm number of the RRSIG */
+	long long val_ops_algo[UB_STATS_ALGO_NUM];
+	/** total time spent in the RRSIG signature verification that succeeded,
+	 * in nanoseconds, per DNSSEC algorithm number of the RRSIG */
+	long long val_time_algo_nanosec[UB_STATS_ALGO_NUM];
+	/** number of MTL full-signature ladder checks */
+	long long mtl_ladder_full;
+	/** number of MTL exact signed-ladder cache hits */
+	long long mtl_ladder_cached;
+	/** number of MTL inner ML-DSA signed-ladder verifications */
+	long long mtl_ladder_inner;
+	/** number of failed MTL inner signed-ladder verifications */
+	long long mtl_ladder_inner_fail;
+	/** number of MTL condensed-signature verifications */
+	long long mtl_condensed_verify;
+	/** number of MTL cached ladder candidates tried for proofs */
+	long long mtl_condensed_candidates;
+	/** number of MTL condensed proof failures with cached candidates */
+	long long mtl_condensed_fail;
+	/** number of MTL Merkle proof verification calls */
+	long long mtl_proof_verify;
+	/** number of MTL message pre-scan passes */
+	long long mtl_preverify_scan;
+	/** number of MTL full ladders authenticated during pre-scan */
+	long long mtl_preverify_carriers;
+	long long mtl_preverify_candidates;
+	/** number of malformed MTL signature parse rejections */
+	long long mtl_parse_reject;
 };
 
 /**

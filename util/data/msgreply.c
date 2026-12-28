@@ -1000,7 +1000,7 @@ log_dns_msg(const char* str, struct query_info* qinfo, struct reply_info* rep)
 		return;
 	}
 	if(!reply_info_encode(qinfo, rep, 0, rep->flags, buf, 0,
-		region, 65535, 1, 0)) {
+		region, 65535, NULL, 1, 0, 0, NULL)) { // TODO: also log the encoded EDNS options
 		log_err("%s: log_dns_msg: out of memory", str);
 	} else {
 		char* s = sldns_wire2str_pkt(sldns_buffer_begin(buf),

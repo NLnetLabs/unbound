@@ -43,6 +43,7 @@
 #include "config.h"
 #include "validator/val_sigcrypt.h"
 #include "validator/val_secalgo.h"
+#include "validator/val_pqalgo.h"
 #include "validator/validator.h"
 #include "util/data/msgreply.h"
 #include "util/data/msgparse.h"
@@ -58,6 +59,12 @@
 #include "sldns/parseutil.h"
 #include "sldns/wire2str.h"
 #include "services/mesh.h"
+#ifdef HAVE_TIME_H
+#include <time.h>
+#endif
+#ifdef HAVE_SYS_TIME_H
+#include <sys/time.h>
+#endif
 
 #include <ctype.h>
 #if !defined(HAVE_SSL) && !defined(HAVE_NSS) && !defined(HAVE_NETTLE)
@@ -575,6 +582,7 @@ dnskeyset_verify_rrset_sig(struct module_env* env, struct val_env* ve,
 	size_t numchecked = 0;
 	size_t numindeterminate = 0;
 	int buf_canon = 0;
+
 	verbose(VERB_ALGO, "verify sig %d %d", (int)tag, algo);
 	if(!dnskey_algo_id_is_supported(algo)) {
 		if(reason_bogus)
@@ -599,7 +607,8 @@ dnskeyset_verify_rrset_sig(struct module_env* env, struct val_env* ve,
 		numchecked ++;
 		(*numverified)++;
 
-		if(vq && vq->num_validation_attempts++ > env->cfg->val_validation_attempts) {
+		if(vq && !pqalgo_is_mtl_mode_algorithm(algo) &&
+			vq->num_validation_attempts++ > env->cfg->val_validation_attempts) {
 			*reason = "too many validation attempts";
 			if(reason_bogus)
 				*reason_bogus = LDNS_EDE_DNSSEC_BOGUS;
@@ -623,7 +632,7 @@ dnskeyset_verify_rrset_sig(struct module_env* env, struct val_env* ve,
 		sec = dnskey_verify_rrset_sig(env->scratch,
 			env->scratch_buffer, ve, now, rrset, dnskey, i,
 			sig_idx, sortree, &buf_canon, reason, reason_bogus,
-			section, qstate);
+			section, qstate, env);
 		if(sec == sec_status_secure)
 			return sec;
 		else if(sec == sec_status_indeterminate)
@@ -654,8 +663,8 @@ dnskeyset_verify_rrset_sig(struct module_env* env, struct val_env* ve,
 	return sec_status_bogus;
 }
 
-enum sec_status 
-dnskeyset_verify_rrset(struct module_env* env, struct val_env* ve,
+static enum sec_status
+dnskeyset_verify_rrset_impl(struct module_env* env, struct val_env* ve,
 	struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
 	uint8_t* sigalg, char** reason, sldns_ede_code *reason_bogus,
 	sldns_pkt_section section, struct module_qstate* qstate,
@@ -736,6 +745,26 @@ dnskeyset_verify_rrset(struct module_env* env, struct val_env* ve,
 	return sec_status_bogus;
 }
 
+/* Bind the validator query context around public verification entry points
+ * so direct DS/trust-anchor DNSKEY checks charge the active MTL budget. */
+enum sec_status
+dnskeyset_verify_rrset(struct module_env* env, struct val_env* ve,
+	struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
+	uint8_t* sigalg, char** reason, sldns_ede_code *reason_bogus,
+	sldns_pkt_section section, struct module_qstate* qstate,
+	struct val_qstate* vq, int* verified, char* reasonbuf,
+	size_t reasonlen)
+{
+	struct val_qstate* saved_vq = env->mtl_vq;
+	enum sec_status sec;
+	env->mtl_vq = vq;
+	sec = dnskeyset_verify_rrset_impl(env, ve, rrset, dnskey, sigalg,
+		reason, reason_bogus, section, qstate, vq, verified,
+		reasonbuf, reasonlen);
+	env->mtl_vq = saved_vq;
+	return sec;
+}
+
 void algo_needs_reason(int alg, char** reason, char* s, char* reasonbuf,
 	size_t reasonlen)
 {
@@ -748,8 +777,8 @@ void algo_needs_reason(int alg, char** reason, char* s, char* reasonbuf,
 	*reason = reasonbuf;
 }
 
-enum sec_status
-dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
+static enum sec_status
+dnskey_verify_rrset_impl(struct module_env* env, struct val_env* ve,
         struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
 	size_t dnskey_idx, char** reason, sldns_ede_code *reason_bogus,
 	sldns_pkt_section section, struct module_qstate* qstate,
@@ -785,7 +814,8 @@ dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
 		if(algo != rrset_get_sig_algo(rrset, i) ||
 			tag != rrset_get_sig_keytag(rrset, i))
 			continue;
-		if(vq && vq->num_validation_attempts++ > env->cfg->val_validation_attempts) {
+		if(vq && !pqalgo_is_mtl_mode_algorithm(algo) &&
+			vq->num_validation_attempts++ > env->cfg->val_validation_attempts) {
 			*reason = "too many validation attempts";
 			if(reason_bogus)
 				*reason_bogus = LDNS_EDE_DNSSEC_BOGUS;
@@ -795,12 +825,14 @@ dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
 		}
 
 		buf_canon = 0;
+
 		sec = dnskey_verify_rrset_sig(env->scratch,
 			env->scratch_buffer, ve, *env->now, rrset, 
 			dnskey, dnskey_idx, i, &sortree, &buf_canon, reason,
-			reason_bogus, section, qstate);
+			reason_bogus, section, qstate, env);
 		if(sec == sec_status_secure)
 			return sec;
+
 		numchecked ++;
 		numverified ++;
 		if(sec == sec_status_indeterminate)
@@ -827,6 +859,24 @@ dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
 	}
 	verbose(VERB_ALGO, "rrset failed to verify: all signatures are bogus");
 	return sec_status_bogus;
+}
+
+/* Direct DNSKEY authentication (DS/trust-anchor paths) uses this entry point
+ * with a validator query state; expose that state to MTL attempt charging. */
+enum sec_status
+dnskey_verify_rrset(struct module_env* env, struct val_env* ve,
+        struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
+        size_t dnskey_idx, char** reason, sldns_ede_code *reason_bogus,
+        sldns_pkt_section section, struct module_qstate* qstate,
+        struct val_qstate* vq, size_t* num_tagmatches)
+{
+	struct val_qstate* saved_vq = env->mtl_vq;
+	enum sec_status sec;
+	env->mtl_vq = vq;
+	sec = dnskey_verify_rrset_impl(env, ve, rrset, dnskey, dnskey_idx,
+		reason, reason_bogus, section, qstate, vq, num_tagmatches);
+	env->mtl_vq = saved_vq;
+	return sec;
 }
 
 /**
@@ -1120,7 +1170,7 @@ insert_can_owner(sldns_buffer* buf, struct ub_packed_rrset_key* k,
 	uint8_t* sig, uint8_t** can_owner, size_t* can_owner_len)
 {
 	int rrsig_labels = (int)sig[3];
-	int fqdn_labels = dname_signame_label_count(k->rk.dname);
+	int fqdn_labels = dname_sigtag_label_count(k->rk.dname);
 	*can_owner = sldns_buffer_current(buf);
 	if(rrsig_labels == fqdn_labels) {
 		/* no change */
@@ -1652,14 +1702,38 @@ adjust_ttl(struct val_env* ve, uint32_t unow,
 	}
 }
 
+// For part of MTL cohort study.
+/** Get a timestamp in nanoseconds for measuring the duration of signature
+ * verification.
+ * For part of MTL cohort study. */
+static long long
+val_stat_nanosec(void)
+{
+#if defined(CLOCK_MONOTONIC) && !defined(USE_WINSOCK)
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+		return (long long)ts.tv_sec*1000000000LL + (long long)ts.tv_nsec;
+	}
+#endif
+	{
+		struct timeval tv;
+		if (gettimeofday(&tv, NULL) < 0) {
+			return 0;
+		}
+		return (long long)tv.tv_sec*1000000000LL + 
+			(long long)tv.tv_usec*1000LL;
+	}
+}
+
 enum sec_status 
 dnskey_verify_rrset_sig(struct regional* region, sldns_buffer* buf, 
 	struct val_env* ve, time_t now,
-        struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
-        size_t dnskey_idx, size_t sig_idx,
+	struct ub_packed_rrset_key* rrset, struct ub_packed_rrset_key* dnskey,
+	size_t dnskey_idx, size_t sig_idx,
 	struct rbtree_type** sortree, int* buf_canon,
 	char** reason, sldns_ede_code *reason_bogus,
-	sldns_pkt_section section, struct module_qstate* qstate)
+	sldns_pkt_section section, struct module_qstate* qstate,
+	struct module_env* env)
 {
 	enum sec_status sec;
 	uint8_t* sig;		/* RRSIG rdata */
@@ -1668,6 +1742,7 @@ dnskey_verify_rrset_sig(struct regional* region, sldns_buffer* buf,
 	uint8_t* signer;	/* rrsig signer name */
 	size_t signer_len;
 	unsigned char* sigblock; /* signature rdata field */
+	long long verify_start, verify_end; // For part of MTL cohort study.
 	unsigned int sigblock_len;
 	uint16_t ktag;		/* DNSKEY key tag */
 	unsigned char* key;	/* public key rdata field */
@@ -1802,14 +1877,14 @@ dnskey_verify_rrset_sig(struct regional* region, sldns_buffer* buf,
 	}
 
 	/* verify labels is in a valid range */
-	if((int)sig[2+3] > dname_signame_label_count(rrset->rk.dname)) {
+	if((int)sig[2+3] > dname_sigtag_label_count(rrset->rk.dname)) {
 		verbose(VERB_QUERY, "verify: labelcount out of range");
 		*reason = "signature labelcount out of range";
 		if(reason_bogus)
 			*reason_bogus = LDNS_EDE_DNSSEC_BOGUS;
 		return sec_status_bogus;
 	}
-	if((int)sig[2+3] < dname_signame_label_count(signer)) {
+	if((int)sig[2+3] < dname_sigtag_label_count(signer)) {
 		verbose(VERB_QUERY, "verify: RRSIG label count too low for signer");
 		*reason = "signature labelcount lower than signature signer";
 		if(reason_bogus)
@@ -1838,12 +1913,32 @@ dnskey_verify_rrset_sig(struct regional* region, sldns_buffer* buf,
 	}
 
 	/* verify */
+	verify_start = val_stat_nanosec(); // For part of MTL cohort study.
+#ifdef PQC_ALGO_MTL_ENABLED
+	env->mtl_expand_rrset = rrset;
+	env->mtl_expand_sig_idx = rrnum + sig_idx;
+#endif
 	sec = verify_canonrrset(buf, (int)sig[2+2],
-		sigblock, sigblock_len, key, keylen, reason);
+		sigblock, sigblock_len, key, keylen, reason, env);
+#ifdef PQC_ALGO_MTL_ENABLED
+	env->mtl_expand_rrset = NULL;
+	env->mtl_expand_sig_idx = 0;
+#endif
+	verify_end = val_stat_nanosec(); // For part of MTL cohort study.
 
 	/* count validation operation */
-	if(qstate && qstate->env && qstate->env->mesh)
-		qstate->env->mesh->val_ops++;
+	if(qstate && qstate->env && qstate->env->mesh) {
+		struct mesh_area* mesh = qstate->env->mesh;
+		uint8_t algo = sig[2+2];
+		mesh->val_ops++;
+		/* the per alg stats count only if verification succeeded*/
+		if (sec == sec_status_secure) {
+			mesh->val_ops_algo[algo]++;
+			if(verify_end > verify_start) {
+				mesh->val_time_algo_nanosec[algo] += (verify_end - verify_start);
+			}
+		}
+	}
 	
 	if(sec == sec_status_secure) {
 		/* check if TTL is too high - reduce if so */
@@ -1857,6 +1952,5 @@ dnskey_verify_rrset_sig(struct regional* region, sldns_buffer* buf,
 			return sec_status_bogus;
 		}
 	}
-
 	return sec;
 }
