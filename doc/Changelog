@@ -1,3 +1,7 @@
+29 December 2026: Wouter
+	- Merge #1596 from guidoiaquinti: Accept whitespace in quoted
+	  SVCB and HTTPS values.
+
 28 December 2026: Wouter
 	- Merge #1592 from dukeartem: DoQ: stream lookup can leave a
 	  different connection locked on failure.

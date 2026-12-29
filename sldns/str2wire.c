@@ -549,8 +549,9 @@ rrinternal_parse_rdf(sldns_buffer* strbuf, char* token, size_t token_len,
 		if(svcparam_quote_is_open(token)) {
 			size_t tlen = strlen(token);
 			/* rewind buffer over skipped whitespace */
-			while(sldns_buffer_current(strbuf)[-1] == ' ' ||
-				sldns_buffer_current(strbuf)[-1] == '\t')
+			while(sldns_buffer_position(strbuf) > 0 &&
+				(sldns_buffer_current(strbuf)[-1] == ' ' ||
+				sldns_buffer_current(strbuf)[-1] == '\t'))
 				sldns_buffer_skip(strbuf, -1);
 			(void)sldns_bget_token(strbuf, token+tlen, "\"",
 				token_len - tlen);
