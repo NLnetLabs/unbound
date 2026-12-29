@@ -3,6 +3,8 @@
 	  SVCB and HTTPS values.
 	- Merge #1597 from guidoiaquinti: Print RRSIG times that
 	  would be before 1970 as a number.
+	- Merge #1599 from guidoiaquinti: Keep NUL bytes in SVCB and
+	  HTTPS values.
 
 28 December 2026: Wouter
 	- Merge #1592 from dukeartem: DoQ: stream lookup can leave a
