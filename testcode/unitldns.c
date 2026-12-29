@@ -292,6 +292,16 @@ svcb_ech_test(void)
 	unit_assert(sldns_read_uint16(rr + dname_len + 8 /* rdlen */) == 7);
 }
 
+/** test that a time that is more than 2^31 seconds ahead can be read back */
+static void
+time_far_ahead_test(void)
+{
+	char wire1[256], txt[256], wire2[256];
+	rr_transform("x. 300 IN RRSIG A 8 1 300 4294967295 20261130005320 1 . AQID",
+		wire1, txt, wire2, sizeof(wire1));
+	unit_assert(strcmp(wire1, wire2) == 0);
+}
+
 void
 ldns_test(void)
 {
@@ -299,4 +309,5 @@ ldns_test(void)
 	rr_tests();
 	b64_test();
 	svcb_ech_test();
+	time_far_ahead_test();
 }

@@ -2209,7 +2209,7 @@ int sldns_str2wire_time_buf(const char* str, uint8_t* rd, size_t* len)
 	} else {
 		/* handle it as 32 bits timestamp */
 		char *end;
-		uint32_t l = (uint32_t)strtol((char*)str, &end, 10);
+		uint32_t l = (uint32_t)strtoul((char*)str, &end, 10);
 		if(*end != 0)
 			return RET_ERR(LDNS_WIREPARSE_ERR_SYNTAX_TIME,
 				end-(char*)str);
