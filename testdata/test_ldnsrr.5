@@ -180,3 +180,29 @@ q\"x.example.	3600	IN	URI	1 1 "http://a;b"
 foo	12345	IN	HINFO	"hohum"	"weirdo"
 0.0.3.6.1.0.0.0.f.f.f.f.f.f.3.3.1.e.1.0.0.0.0.0.0.0.0.0.a.5.0.0.0.8.5.0.0.0.7.4.NSAP.INT.	IN	NSAP-PTR	foo.bar.com.
 0.0.4.6.1.0.0.0.f.f.f.f.f.f.3.3.1.e.1.0.0.0.0.0.0.0.0.0.a.5.0.0.0.8.5.0.0.0.7.4.NSAP.INT.	IN	NSAP-PTR	host.school.de.
+; malformed rdata is printed in unknown format, so that it can be read back.
+x.	3600	IN	NSEC	\# 3 000000
+x.	3600	IN	NSEC	\# 5 0000024000
+x.	3600	IN	NSEC3	\# 9 010000000000000140
+x.	3600	IN	LOC	\# 16 61000000000000000000000000000000
+x.	3600	IN	LOC	\# 16 00061613800000008000000000989680
+x.	3600	IN	HIP	\# 4 00000000
+x.	3600	IN	CAA	\# 3 000078
+x.	3600	IN	CERT	\# 6 000000010801
+x.	3600	IN	ATMA	\# 1 00
+x.	3600	IN	ATMA	\# 3 013141
+x.	3600	IN	WKS	\# 7 c0000201064000
+x.	3600	IN	APL	\# 8 00011804c0000200
+x.	3600	IN	IPSECKEY	\# 5 0a0102c000
+x.	3600	IN	RESINFO	\# 1 00
+; a name that is not valid
+x.	3600	IN	NS	\# 2 0161
+x.	3600	IN	SVCB	\# 5 0001026162
+x.	3600	IN	IPSECKEY	\# 6 0a0302410001
+x.	3600	IN	HIP	\# 8 0102000161620161
+; alpn that ends with an empty id, and mandatory that is not sorted
+x.	3600	IN	SVCB	\# 11 0001000001000402683200
+x.	3600	IN	HTTPS	\# 26 00010000000004000400010001000302683200040004c0000201
+; a newline in an unquoted string is printed as \010, and ; is escaped.
+x.	3600	IN	RESINFO	a\010b
+x.	3600	IN	RESINFO	a\;b

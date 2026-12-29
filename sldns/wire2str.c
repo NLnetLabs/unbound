@@ -1117,6 +1117,8 @@ static int sldns_wire2str_svcparam_mandatory2str(char** s,
 	data += 2;
 
 	while ((data_len -= sizeof(uint16_t))) {
+		if (sldns_read_uint16(data) < sldns_read_uint16(data-2))
+			return -1; /* not sorted, but it is sorted when read */
 		w += sldns_str_print(s, slen, ",");
 		w += sldns_print_svcparamkey(s, slen, sldns_read_uint16(data));
 		data += 2;
@@ -1140,6 +1142,8 @@ static int sldns_wire2str_svcparam_alpn2str(char** s,
 
 		if (str_len > --data_len)
 			return -1;
+		if (str_len == 0 && data_len == 0)
+			return -1; /* ends with an empty id */
 
 		for (i = 0; i < str_len; i++) {
 			if (dp[i] == '"' || dp[i] == '\\')
@@ -1273,6 +1277,25 @@ int sldns_wire2str_svcparam_scan(uint8_t** d, size_t* dlen, char** s, size_t* sl
 	return written_chars;
 }
 
+/** scan a domain name in rdata, returns -1 if the name is not valid */
+static int rdata_dname_scan(uint8_t** d, size_t* dlen, char** s, size_t* slen,
+	uint8_t* pkt, size_t pktlen, int* comprloop)
+{
+	/* in a packet the name can be compressed, print it leniently */
+	if(!pkt) {
+		size_t len = 0;
+		while(len < *dlen && (*d)[len] != 0) {
+			if(((*d)[len]&0xc0))
+				return -1;
+			len += (size_t)(*d)[len] + 1;
+		}
+		if(len >= *dlen || len >= LDNS_MAX_DOMAINLEN)
+			return -1; /* no end, or too long */
+	}
+	return sldns_wire2str_dname_scan(d, dlen, s, slen, pkt, pktlen,
+		comprloop);
+}
+
 int sldns_wire2str_rdf_scan(uint8_t** d, size_t* dlen, char** s, size_t* slen,
 	int rdftype, uint8_t* pkt, size_t pktlen, int* comprloop)
 {
@@ -1281,7 +1304,7 @@ int sldns_wire2str_rdf_scan(uint8_t** d, size_t* dlen, char** s, size_t* slen,
 	case LDNS_RDF_TYPE_NONE:
 		return 0;
 	case LDNS_RDF_TYPE_DNAME:
-		return sldns_wire2str_dname_scan(d, dlen, s, slen, pkt, pktlen, comprloop);
+		return rdata_dname_scan(d, dlen, s, slen, pkt, pktlen, comprloop);
 	case LDNS_RDF_TYPE_INT8:
 		return sldns_wire2str_int8_scan(d, dlen, s, slen);
 	case LDNS_RDF_TYPE_INT16:
@@ -1502,6 +1525,9 @@ int sldns_wire2str_apl_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 	if(*dl < 4+(size_t)adflength) return -1;
 	if(family != LDNS_APL_IP4 && family != LDNS_APL_IP6)
 		return -1; /* unknown address family */
+	if(adflength > (family == LDNS_APL_IP4?4:16) ||
+		(adflength > 0 && (*d)[3+adflength] == 0))
+		return -1; /* too long, or trailing zeroes */
 	if(negation)
 		w += sldns_str_print(s, sl, "!");
 	w += sldns_str_print(s, sl, "%u:", (unsigned)family);
@@ -1538,7 +1564,7 @@ int sldns_wire2str_b32_ext_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 	size_t sz;
 	if(*dl < 1) return -1;
 	datalen = (*d)[0];
-	if(*dl < 1+datalen) return -1;
+	if(datalen == 0 || *dl < 1+datalen) return -1;
 	sz = sldns_b32_ntop_calculate_size(datalen);
 	if(*sl < sz+1) {
 		(*d) += datalen+1;
@@ -1596,13 +1622,17 @@ int sldns_wire2str_nsec_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 	size_t pl = *dl;
 	unsigned i, bit, window, block_len;
 	uint16_t t;
-	int w = 0;
+	int w = 0, prev_window = -1;
 
 	/* check for errors */
 	while(pl) {
 		if(pl < 2) return -1;
 		block_len = (unsigned)p[1];
 		if(pl < 2+block_len) return -1;
+		/* windows ascend, with 1-32 octets and no trailing zeroes */
+		if(block_len < 1 || block_len > 32 || p[1+block_len] == 0 ||
+			(int)p[0] <= prev_window) return -1;
+		prev_window = (int)p[0];
 		p += block_len+2;
 		pl -= block_len+2;
 	}
@@ -1660,6 +1690,7 @@ int sldns_wire2str_cert_alg_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 	int data, w;
 	if(*dl < 2) return -1;
 	data = (int)sldns_read_uint16(*d);
+	if(data == 0) return -1; /* reserved */
 	lt = sldns_lookup_by_id(sldns_cert_algorithms, data);
 	if(lt && lt->name)
 		w = sldns_str_print(s, sl, "%s", lt->name);
@@ -1737,12 +1768,18 @@ int sldns_wire2str_loc_scan(uint8_t** d, size_t* dl, char** str, size_t* sl)
 	uint32_t m;
 	double s;
 	uint32_t equator = (uint32_t)1 << 31; /* 2**31 */
-	int w = 0;
+	int i, w = 0;
 
 	if(*dl < 16) return -1;
 	version = (*d)[0];
 	if(version != 0)
-		return sldns_wire2str_hex_scan(d, dl, str, sl);
+		return -1; /* unknown version */
+	for(i=1; i<4; i++) {
+		/* the sizes are digits, and zero is only 0x00 */
+		if((*d)[i] != 0 && ((*d)[i] < 0x10 || (*d)[i] > 0x99 ||
+			((*d)[i]&0x0f) > 9))
+			return -1;
+	}
 	size = (*d)[1];
 	horizontal_precision = (*d)[2];
 	vertical_precision = (*d)[3];
@@ -1823,6 +1860,7 @@ int sldns_wire2str_wks_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 
 	/* protocol */
 	if(*dl < 1) return -1;
+	if(*dl > 1 && (*d)[*dl-1] == 0) return -1; /* trailing zeroes */
 	protocol_nr = (*d)[0];
 	(*d)++;
 	(*dl)--;
@@ -1888,12 +1926,13 @@ int sldns_wire2str_atma_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 
 	if(format == 0) {
 		/* AESA format (ATM End System Address). */
+		if(*dl == 0) return -1; /* no address */
 		return print_remainder_hex("", d, dl, s, sl);
 	} else if(format == 1) {
 		/* E.164 format. */
 		w += sldns_str_print(s, sl, "+");
 		for(i=0; i<*dl; i++) {
-			if((*d)[i] < '0' || (*d)[0] > '9')
+			if((*d)[i] < '0' || (*d)[i] > '9')
 				return -1;
 			w += sldns_str_print(s, sl, "%c", (*d)[i]);
 		}
@@ -1912,7 +1951,7 @@ static int sldns_wire2str_ipseckey_scan_internal(uint8_t** d, size_t* dl,
 {
 	/* http://www.ietf.org/internet-drafts/draft-ietf-ipseckey-rr-12.txt*/
 	uint8_t precedence, gateway_type, algorithm;
-	int w = 0;
+	int w = 0, n;
 
 	if(*dl < 3) return -1;
 	precedence = (*d)[0];
@@ -1930,13 +1969,17 @@ static int sldns_wire2str_ipseckey_scan_internal(uint8_t** d, size_t* dl,
 		w += sldns_str_print(s, sl, ".");
 		break;
 	case 1: /* ip4 */
+		if(*dl < 4) return -1;
 		w += sldns_wire2str_a_scan(d, dl, s, sl);
 		break;
 	case 2: /* ip6 */
+		if(*dl < 16) return -1;
 		w += sldns_wire2str_aaaa_scan(d, dl, s, sl);
 		break;
 	case 3: /* dname */
-		w += sldns_wire2str_dname_scan(d, dl, s, sl, pkt, pktlen, comprloop);
+		n = rdata_dname_scan(d, dl, s, sl, pkt, pktlen, comprloop);
+		if(n == -1) return -1;
+		w += n;
 		break;
 	default: /* unknown */
 		return -1;
@@ -1978,7 +2021,8 @@ int sldns_wire2str_hip_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 	hitlen = (*d)[0];
 	algo = (*d)[1];
 	pklen = sldns_read_uint16((*d)+2);
-	if(*dl < (size_t)4 + (size_t)hitlen + (size_t)pklen)
+	if(hitlen == 0 || pklen == 0 ||
+		*dl < (size_t)4 + (size_t)hitlen + (size_t)pklen)
 		return -1;
 
 	/* write: algo hit pubkey */
@@ -2060,12 +2104,12 @@ int sldns_wire2str_unquoted_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 	size_t i, len;
 	if(*dl < 1) return -1;
 	len = **d;
-	if(*dl < 1+len) return -1;
+	if(len == 0 || *dl < 1+len) return -1;
 	(*d)++;
 	(*dl)--;
 	for(i=0; i<len; i++) {
-		if(isspace((unsigned char)(*d)[i]) || (*d)[i] == '(' ||
-			(*d)[i] == ')' || (*d)[i] == '\'')
+		if((*d)[i] == ' ' || (*d)[i] == '\t' || (*d)[i] == '(' ||
+			(*d)[i] == ')' || (*d)[i] == '\'' || (*d)[i] == ';')
 			w += sldns_str_print(s, sl, "\\%c", (char)(*d)[i]);
 		else	w += str_char_print(s, sl, (*d)[i]);
 	}
@@ -2081,7 +2125,7 @@ int sldns_wire2str_tag_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 	if(*dl < 1)
 		return -1;
 	n = (size_t)((*d)[0]);
-	if(*dl < 1+n)
+	if(n == 0 || *dl < 1+n)
 		return -1;
 	for(i=0; i<n; i++)
 		if(!isalnum((unsigned char)(*d)[i+1]))
