@@ -299,17 +299,17 @@ name_tree_next_root(rbtree_type* tree, uint16_t* dclass)
 	key.node.key = &key;
 	key.name = (uint8_t*)"\000";
 	key.len = 1;
-	key.labs = 0;
+	key.labs = 1;
 	key.dclass = *dclass;
 	n = NULL;
 	if(rbtree_find_less_equal(tree, &key, &n)) {
 		/* exact */
 		return 1;
 	} else {
-		/* smaller element */
+		/* smaller element, if none, continue with the first item */
 		if(!n || n == RBTREE_NULL)
-			return 0; /* nothing found */
-		n = rbtree_next(n);
+			n = rbtree_first(tree);
+		else	n = rbtree_next(n);
 		if(n == RBTREE_NULL)
 			return 0; /* no higher */
 		p = (struct name_tree_node*)n;

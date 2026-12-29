@@ -1397,6 +1397,62 @@ static void mesh_test(void)
 	free(c1);
 }
 
+#include "util/storage/dnstree.h"
+#include "iterator/iter_fwd.h"
+#include "iterator/iter_delegpt.h"
+/** check that both trees have the expected next root class, 0 for none */
+static void next_root_check(rbtree_type* tree, struct iter_forwards* fwd,
+	uint16_t c, uint16_t expected)
+{
+	uint16_t c1 = c, c2 = c;
+	if(!name_tree_next_root(tree, &c1)) c1 = 0;
+	if(!forwards_next_root(fwd, &c2, 0)) c2 = 0;
+	unit_assert(c1 == expected);
+	unit_assert(c2 == expected);
+}
+
+/** add the root in this class to both trees */
+static void next_root_add(rbtree_type* tree, struct iter_forwards* fwd,
+	struct name_tree_node* node, uint16_t c)
+{
+	uint8_t* root = (uint8_t*)"\000";
+	struct delegpt* dp = delegpt_create_mlc(root);
+	if(!dp) fatal_exit("out of memory");
+	unit_assert(name_tree_insert(tree, node, root, 1, 1, c));
+	unit_assert(forwards_add_zone(fwd, c, dp, 0));
+}
+
+/** test the search for the next root in the name tree and forwards */
+static void next_root_test(void)
+{
+	rbtree_type tree;
+	struct name_tree_node in, ch;
+	struct iter_forwards* fwd = forwards_create();
+	struct config_file* cfg = config_create();
+	unit_show_func("util/storage/dnstree.c", "name_tree_next_root");
+	unit_show_func("iterator/iter_fwd.c", "forwards_next_root");
+	if(!fwd || !cfg || !forwards_apply_cfg(fwd, cfg))
+		fatal_exit("out of memory");
+	name_tree_init(&tree);
+	next_root_check(&tree, fwd, 0, 0);
+	next_root_check(&tree, fwd, LDNS_RR_CLASS_IN, 0);
+
+	next_root_add(&tree, fwd, &ch, LDNS_RR_CLASS_CH);
+	next_root_check(&tree, fwd, 0, LDNS_RR_CLASS_CH);
+	next_root_check(&tree, fwd, LDNS_RR_CLASS_IN, LDNS_RR_CLASS_CH);
+	next_root_check(&tree, fwd, LDNS_RR_CLASS_CH, LDNS_RR_CLASS_CH);
+	next_root_check(&tree, fwd, LDNS_RR_CLASS_HS, 0);
+
+	next_root_add(&tree, fwd, &in, LDNS_RR_CLASS_IN);
+	next_root_check(&tree, fwd, 0, LDNS_RR_CLASS_IN);
+	next_root_check(&tree, fwd, LDNS_RR_CLASS_IN, LDNS_RR_CLASS_IN);
+	next_root_check(&tree, fwd, LDNS_RR_CLASS_IN+1, LDNS_RR_CLASS_CH);
+	next_root_check(&tree, fwd, LDNS_RR_CLASS_HS, 0);
+
+	forwards_delete(fwd);
+	config_delete(cfg);
+}
+
 #include "util/data/packed_rrset.h"
 #include "sldns/sbuffer.h"
 /** packed_rrset unit tests */
@@ -1557,6 +1613,7 @@ main(int argc, char* argv[])
 	edns_ede_answer_encode_test();
 	localzone_test();
 	mesh_test();
+	next_root_test();
 #ifdef CLIENT_SUBNET
 	ecs_test();
 #endif /* CLIENT_SUBNET */
