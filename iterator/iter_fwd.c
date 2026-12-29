@@ -512,17 +512,17 @@ next_root_locked(struct iter_forwards* fwd, uint16_t* dclass)
 	key.node.key = &key;
 	key.name = (uint8_t*)"\000";
 	key.namelen = 1;
-	key.namelabs = 0;
+	key.namelabs = 1;
 	key.dclass = *dclass;
 	n = NULL;
 	if(rbtree_find_less_equal(fwd->tree, &key, &n)) {
 		/* exact */
 		return 1;
 	} else {
-		/* smaller element */
+		/* smaller element, if none, continue with the first item */
 		if(!n || n == RBTREE_NULL)
-			return 0; /* nothing found */
-		n = rbtree_next(n);
+			n = rbtree_first(fwd->tree);
+		else	n = rbtree_next(n);
 		if(n == RBTREE_NULL)
 			return 0; /* no higher */
 		p = (struct iter_forward_zone*)n;
