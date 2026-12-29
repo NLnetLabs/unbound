@@ -476,6 +476,20 @@ rrinternal_parse_unknown(sldns_buffer* strbuf, char* token, size_t token_len,
 	return LDNS_WIREPARSE_ERR_OK;
 }
 
+/** see if the svcparam token has a quoted value without the end quote */
+static int
+svcparam_quote_is_open(const char* token)
+{
+	const char* p = strchr(token, '=');
+	if(!p || p[1] != '"')
+		return 0;
+	for(p += 2; *p && *p != '"'; p++) {
+		if(*p == '\\' && p[1])
+			p++;
+	}
+	return *p == 0;
+}
+
 /** parse normal RR rdata element */
 static int
 rrinternal_parse_rdf(sldns_buffer* strbuf, char* token, size_t token_len,
@@ -526,6 +540,19 @@ rrinternal_parse_rdf(sldns_buffer* strbuf, char* token, size_t token_len,
 		if(r_cnt == r_max - 1) {
 			size_t tlen = strlen(token);
 			(void)sldns_bget_token(strbuf, token+tlen, "\n",
+				token_len - tlen);
+		}
+		break;
+	case LDNS_RDF_TYPE_SVCPARAM:
+		/* A quoted value may contain whitespace, read it in up to
+		 * the end quote. */
+		if(svcparam_quote_is_open(token)) {
+			size_t tlen = strlen(token);
+			/* rewind buffer over skipped whitespace */
+			while(sldns_buffer_current(strbuf)[-1] == ' ' ||
+				sldns_buffer_current(strbuf)[-1] == '\t')
+				sldns_buffer_skip(strbuf, -1);
+			(void)sldns_bget_token(strbuf, token+tlen, "\"",
 				token_len - tlen);
 		}
 		break;

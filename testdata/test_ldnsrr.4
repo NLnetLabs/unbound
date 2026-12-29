@@ -63,6 +63,8 @@ all.rr.org.		IN	HIP		( 2 200100107B1A74DF365639CC39F1D578 AwEAAbdxyhNuSutc5EMzxT
 ; RKEY
 ; 58-98
 all.rr.org.		IN	SPF		"v=spf1 +mx a:colo.example.com/28 -all"
+; SVCB quoted values with whitespace, RFC 9460 appendix A.
+svc.example.	3600	IN	SVCB	1 . key97="a  \"( ;b" key98="c d"
 ; UINFO
 ; UID
 ; GID
