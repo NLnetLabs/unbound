@@ -5518,6 +5518,7 @@ config_file_getmem(struct config_file* cfg)
 	m += getmem_config_strlist(cfg->dynlib_file);
 	m += getmem_str(cfg->dns64_prefix);
 	m += getmem_config_strlist(cfg->dns64_ignore_aaaa);
+	m += getmem_config_strlist(cfg->dns64_ignore_aaaa_exclude);
 	m += getmem_str(cfg->nat64_prefix);
 	m += getmem_str(cfg->dnstap_socket_path);
 	m += getmem_str(cfg->dnstap_ip);
@@ -6594,6 +6595,7 @@ fr_atomic_copy_cfg(struct config_file* oldcfg, struct config_file* cfg,
 	COPY_VAR_ptr(dns64_prefix);
 	COPY_VAR_int(dns64_synthall);
 	COPY_VAR_ptr(dns64_ignore_aaaa);
+	COPY_VAR_ptr(dns64_ignore_aaaa_exclude);
 	COPY_VAR_ptr(nat64_prefix);
 	COPY_VAR_int(dnstap);
 	COPY_VAR_int(dnstap_bidirectional);

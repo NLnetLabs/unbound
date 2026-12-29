@@ -580,6 +580,8 @@ struct config_file {
 	int dns64_synthall;
 	/** ignore AAAAs for these domain names and use A record anyway */
 	struct config_strlist* dns64_ignore_aaaa;
+	/** exclude these domain names from dns64-ignore-aaaa */
+	struct config_strlist* dns64_ignore_aaaa_exclude;
 
 	/* NAT64 prefix; if unset defaults to dns64_prefix */
 	char* nat64_prefix;

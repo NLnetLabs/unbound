@@ -1861,6 +1861,7 @@ config_delete(struct config_file* cfg)
 	free(cfg->nat64_prefix);
 	free(cfg->dns64_prefix);
 	config_delstrlist(cfg->dns64_ignore_aaaa);
+	config_delstrlist(cfg->dns64_ignore_aaaa_exclude);
 	free(cfg->dnstap_socket_path);
 	free(cfg->dnstap_ip);
 	free(cfg->dnstap_tls_server_name);
