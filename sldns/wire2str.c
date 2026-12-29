@@ -1694,6 +1694,9 @@ int sldns_wire2str_time_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
 		strftime(date_buf, 15, "%Y%m%d%H%M%S", &tm)) {
 		(*d) += 4;
 		(*dl) -= 4;
+		/* a date before 1970 can not be read back */
+		if(tm.tm_year < 70)
+			return sldns_str_print(s, sl, "%lu", (unsigned long)t);
 		return sldns_str_print(s, sl, "%s", date_buf);
 	}
 	return -1;
