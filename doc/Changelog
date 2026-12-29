@@ -1,6 +1,8 @@
 29 December 2026: Wouter
 	- Merge #1596 from guidoiaquinti: Accept whitespace in quoted
 	  SVCB and HTTPS values.
+	- Merge #1597 from guidoiaquinti: Print RRSIG times that
+	  would be before 1970 as a number.
 
 28 December 2026: Wouter
 	- Merge #1592 from dukeartem: DoQ: stream lookup can leave a
