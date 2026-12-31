@@ -83,6 +83,8 @@ struct acl_list {
 	 * contents of type acl_addr.
 	 */
 	rbtree_type tree;
+	/** if any of the acl entries has tag_datas configured */
+	int has_tag_datas;
 };
 
 /**

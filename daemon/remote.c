@@ -5118,7 +5118,18 @@ fr_check_tag_datas(struct fast_reload_thread* fr, struct config_file* newcfg)
 {
 	char changed_str[1024];
 	struct config_file* cfg = fr->worker->env.cfg;
+	struct daemon* daemon = fr->worker->daemon;
 	changed_str[0]=0;
+
+	/* The config lists were consumed and set to NULL when the ACLs were
+	 * applied, so check the active ACLs for tag_datas that are removed. */
+	if(daemon->acl_interface->has_tag_datas &&
+		newcfg->interface_tag_datas == NULL)
+		fr_add_incompatible_option("interface-tag-data", changed_str,
+			sizeof(changed_str));
+	if(daemon->acl->has_tag_datas && newcfg->acl_tag_datas == NULL)
+		fr_add_incompatible_option("access-control-tag-data",
+			changed_str, sizeof(changed_str));
 
 	/* Check for tag_datas in acl_addr. */
 	FR_CHECK_CHANGED_CFG_STR3LIST("interface-tag-data", interface_tag_datas, changed_str);

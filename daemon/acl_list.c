@@ -410,6 +410,7 @@ acl_list_tag_data_cfg(struct acl_list* acl, struct config_file* cfg,
 		log_err("out of memory");
 		return 0;
 	}
+	acl->has_tag_datas = 1;
 	return 1;
 }
 
@@ -529,6 +530,7 @@ acl_list_apply_cfg(struct acl_list* acl, struct config_file* cfg,
 {
 	regional_free_all(acl->region);
 	addr_tree_init(&acl->tree);
+	acl->has_tag_datas = 0;
 	if(!read_acl_list(acl, cfg->acls))
 		return 0;
 	if(!read_acl_view(acl, &cfg->acl_view, v))
@@ -557,6 +559,7 @@ void
 acl_interface_init(struct acl_list* acl_interface)
 {
 	regional_free_all(acl_interface->region);
+	acl_interface->has_tag_datas = 0;
 	/* We want comparison in the tree to include only address and port.
 	 * We don't care about comparing node->net. All addresses in the
 	 * acl_interface->tree should have either 32 (ipv4) or 128 (ipv6).
@@ -739,6 +742,7 @@ int
 acl_interface_apply_cfg(struct acl_list* acl_interface, struct config_file* cfg,
 	struct views* v)
 {
+	acl_interface->has_tag_datas = 0;
 	if(!read_acl_interface_action(acl_interface, cfg->interface_actions,
 		cfg->port))
 		return 0;
@@ -822,8 +826,11 @@ void acl_list_swap_tree(struct acl_list* acl, struct acl_list* data)
 	/* swap tree and region */
 	rbtree_type oldtree = acl->tree;
 	struct regional* oldregion = acl->region;
+	int oldhas = acl->has_tag_datas;
 	acl->tree = data->tree;
 	acl->region = data->region;
+	acl->has_tag_datas = data->has_tag_datas;
 	data->tree = oldtree;
 	data->region = oldregion;
+	data->has_tag_datas = oldhas;
 }
