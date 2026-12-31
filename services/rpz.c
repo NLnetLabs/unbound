@@ -1197,8 +1197,9 @@ rpz_insert_rr(struct rpz* r, uint8_t* azname, size_t aznamelen, uint8_t* dname,
  * @param qclass: qclass
  * @param only_exact: if 1 only exact (non wildcard) matches are returned
  * @param wr: get write lock for local-zone if 1, read lock if 0
- * @param zones_keep_lock: if set do not release the r->local_zones lock, this
- * 	  makes the caller of this function responsible for releasing the lock.
+ * @param zones_keep_lock: if set do not release the r->local_zones lock on
+ * 	  success, this makes the caller of this function responsible for
+ * 	  releasing the lock. On failure the lock is always released.
  * @return: NULL or local-zone holding rd or wr lock
  */
 static struct local_zone*
@@ -1221,9 +1222,7 @@ rpz_find_zone(struct local_zones* zones, uint8_t* qname, size_t qname_len, uint1
 		dname_count_labels(qname),
 		LDNS_RR_CLASS_IN, &exact);
 	if(!z || (only_exact && !exact)) {
-		if(!zones_keep_lock) {
-			lock_rw_unlock(&zones->lock);
-		}
+		lock_rw_unlock(&zones->lock);
 		return NULL;
 	}
 	if(wr) {
