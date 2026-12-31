@@ -41,6 +41,7 @@
  */
 
 #include "config.h"
+#include <limits.h>
 #include "util/storage/lruhash.h"
 #include "util/fptr_wlist.h"
 
@@ -238,7 +239,7 @@ table_grow(struct lruhash* table)
 	struct lruhash_bin* newa;
 	int newmask;
 	size_t i;
-	if(table->size_mask == (int)(((size_t)-1)>>1)) {
+	if(table->size_mask == INT_MAX) {
 		log_err("hash array malloc: size_t too small");
 		return;
 	}

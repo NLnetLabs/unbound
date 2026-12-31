@@ -604,7 +604,7 @@ rpz_create(struct config_auth* p)
 	}
 
 	r->nsdname_zones = local_zones_create();
-	if(r->local_zones == NULL){
+	if(r->nsdname_zones == NULL){
 		goto err;
 	}
 

@@ -331,7 +331,7 @@ static size_t calc_data_need(struct reply_info* rep)
 		if(ntohs(rep->rrsets[i]->rk.type) == LDNS_RR_TYPE_NSEC) {
 			d = rep->rrsets[i]->rk.dname;
 			len = rep->rrsets[i]->rk.dname_len;
-			res = sizeof(struct val_neg_data) + len;
+			res += sizeof(struct val_neg_data) + len;
 			while(!dname_is_root(d)) {
 				log_assert(len > 1); /* not root label */
 				dname_remove_label(&d, &len);
