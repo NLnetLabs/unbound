@@ -2467,6 +2467,9 @@ tcp_req_info_add_result(struct tcp_req_info* req, uint8_t* buf, size_t len)
 	/* create new element */
 	item = (struct tcp_req_done_item*)malloc(sizeof(*item));
 	if(!item) {
+		lock_basic_lock(&stream_wait_count_lock);
+		stream_wait_count -= space;
+		lock_basic_unlock(&stream_wait_count_lock);
 		log_err("malloc failure, for stream result list");
 		return 0;
 	}
@@ -2475,6 +2478,9 @@ tcp_req_info_add_result(struct tcp_req_info* req, uint8_t* buf, size_t len)
 	item->buf = memdup(buf, len);
 	if(!item->buf) {
 		free(item);
+		lock_basic_lock(&stream_wait_count_lock);
+		stream_wait_count -= space;
+		lock_basic_unlock(&stream_wait_count_lock);
 		log_err("malloc failure, adding reply to stream result list");
 		return 0;
 	}
