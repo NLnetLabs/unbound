@@ -3,6 +3,8 @@
 	  exact-match miss during IXFR removal, causing deadlock.
 	  Also fix #1603: Fix zones->lock write-lock leak in
 	  rpz_find_zone() on exact-match miss.
+	- Merge #1604 from stutiredboy: Fix OOM cleanup paths, NSEC
+	  neg-cache sizing, and LP64 lruhash guard.
 
 29 December 2026: Wouter
 	- Merge #1596 from guidoiaquinti: Accept whitespace in quoted
