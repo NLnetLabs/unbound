@@ -1245,7 +1245,7 @@ rpz_find_zone(struct local_zones* zones, uint8_t* qname, size_t qname_len, uint1
 	ce = dname_get_shared_topdomain(z->name, qname);
 	if(!ce /* should not happen */) {
 		lock_rw_unlock(&z->lock);
-		if(zones_keep_lock) {
+		if(!zones_keep_lock) {
 			lock_rw_unlock(&zones->lock);
 		}
 		return NULL;
@@ -1253,7 +1253,7 @@ rpz_find_zone(struct local_zones* zones, uint8_t* qname, size_t qname_len, uint1
 	ce_labs = dname_count_size_labels(ce, &ce_len);
 	if(ce_len+2 > sizeof(wc)) {
 		lock_rw_unlock(&z->lock);
-		if(zones_keep_lock) {
+		if(!zones_keep_lock) {
 			lock_rw_unlock(&zones->lock);
 		}
 		return NULL;
@@ -1273,7 +1273,9 @@ rpz_find_zone(struct local_zones* zones, uint8_t* qname, size_t qname_len, uint1
 	z = local_zones_find_le(zones, wc,
 		ce_len+2, ce_labs+1, qclass, &exact);
 	if(!z || !exact) {
-		lock_rw_unlock(&zones->lock);
+		if(!zones_keep_lock) {
+			lock_rw_unlock(&zones->lock);
+		}
 		return NULL;
 	}
 	if(wr) {
@@ -1400,6 +1402,7 @@ rpz_remove_local_zones_trigger(struct local_zones* zones, uint8_t* dname,
 	z = rpz_find_zone(zones, dname, dnamelen, rr_class,
 		1 /* only exact */, 1 /* wr lock */, 1 /* keep lock*/);
 	if(!z) {
+		lock_rw_unlock(&zones->lock);
 		verbose(VERB_ALGO, "rpz: cannot remove RR from IXFR, "
 			"RPZ domain not found");
 		return;

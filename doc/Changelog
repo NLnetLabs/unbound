@@ -1,3 +1,9 @@
+31 December 2026: Wouter
+	- Fix #1601: rpz_find_zone() leaks zones->lock write lock on
+	  exact-match miss during IXFR removal, causing deadlock.
+	  Also fix #1603: Fix zones->lock write-lock leak in
+	  rpz_find_zone() on exact-match miss.
+
 29 December 2026: Wouter
 	- Merge #1596 from guidoiaquinti: Accept whitespace in quoted
 	  SVCB and HTTPS values.
